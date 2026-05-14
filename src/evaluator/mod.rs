@@ -1,0 +1,965 @@
+use std::{cell::RefCell, collections::{HashMap, HashSet}, fs, io::{self, Write}, rc::Rc};
+
+use crate::{lexer::{SourceFile, token::Span}, moss::run_program, parser::{ArithmeticOp, Assignable, ComparisonOp, Expr, ExprNode, Pattern, Program, Stmt, StmtNode, TermOp, UnaryOp}};
+use crate::intrinsics;
+
+pub struct Evaluator {
+    env_stack: Vec<Rc<RefCell<Env>>>,
+    _call_stack: Vec<String>,
+    intrinsics: HashMap<String, IntrinsicFn>,
+}
+
+impl Evaluator {
+    pub fn new() -> Self {
+        Self {
+            env_stack: Vec::new(),
+            _call_stack: Vec::new(),
+            intrinsics: HashMap::new(),
+        }
+    }
+
+    pub fn export_env(&mut self) -> Result<Rc<RefCell<Env>>, EvalError> {
+        self.env_stack.first().cloned().ok_or(EvalError::global(EvalErrorKind::MissingEnv)) 
+    }
+
+    pub fn load_module(&mut self, path: String, namespace: String) -> Result<(), EvalError> {
+        let Ok(contents) = fs::read_to_string(path.clone()) else {
+            return Err(EvalError::global(EvalErrorKind::FailedToOpenFile));
+        };
+
+        let source = SourceFile {
+            path,
+            contents: contents
+        };
+
+        let (env_option, mut errors) = run_program(&source);
+
+        match env_option {
+            Some(env) => {
+                let mod_env = env.borrow();
+
+                for (id, binding) in mod_env.values.iter() {
+                    if let Binding::Initialised(v) = binding {
+                        let ns_id = format!("{}_{}", namespace, id);
+                        self.get_current_env().borrow_mut().values.insert(ns_id, Binding::Initialised(v.clone()));
+                    }
+                }
+                Ok(())
+            },
+            None => {
+                errors.push(format!("Failed to load module from {}", source.path));
+                Err(EvalError::global(EvalErrorKind::FailedToLoadModule(()/*errors*/)))
+            }
+        }
+    }
+
+    fn install_intrinsics(&mut self) {
+        self.intrinsics.insert("try".into(), intrinsics::i_try);
+        self.intrinsics.insert("chars".into(), intrinsics::i_chars);
+        self.intrinsics.insert("loadm".into(), intrinsics::i_loadm);
+
+        let env = self.get_current_env();
+        let mut env = env.borrow_mut();
+
+        for name in self.intrinsics.keys() {
+            env.values.insert(
+                name.clone(),
+                Binding::Initialised(Value::Intrinsic(name.clone())),
+            );
+        }
+    }
+
+    fn get_current_env(&self) -> Rc<RefCell<Env>> {
+        self.env_stack.last().unwrap().clone()
+    }
+
+    pub fn eval(&mut self, program: Program) -> Result<(), Vec<EvalError>> {
+        let mut errors = Vec::new();
+
+        self.env_stack.push(Rc::new(RefCell::new(Env::new(program.bindings, None))));
+
+        self.install_intrinsics();
+
+        for stmt in program.body {
+            let result = self.eval_stmt(stmt);
+
+            if let Err(e) = result {
+                errors.push(e);
+            }
+        }
+
+        if errors.is_empty() {
+            Ok(())
+        } else {
+            Err(errors)
+        }
+    }
+
+    fn eval_stmt(&mut self, node: StmtNode) -> StmtResult {
+        match node.stmt {
+            Stmt::BindStmt { assignable, expr, .. } => self.eval_bind(assignable, expr),
+            Stmt::ExprStmt { expr } => {
+                self.eval_expr(expr)?;
+                Ok(())
+            }
+        }
+    }
+
+    fn eval_stmt_value(&mut self, node: StmtNode) -> ExprResult {
+        match node.stmt {
+            Stmt::BindStmt { assignable, expr, .. } => {
+                self.eval_bind(assignable, expr)?;
+                Ok(Value::Null)
+            }
+
+            Stmt::ExprStmt { expr } => self.eval_expr(expr),
+        }
+    }
+
+    fn bind(&mut self, id_node: ExprNode, value: Value) -> StmtResult {
+        let id = self.extract_identifier(id_node)?;
+
+        let env_ref = self.get_current_env();
+        let mut env = env_ref.borrow_mut();
+
+        match env.values.get_mut(&id) {
+            Some(Binding::Uninitialised) => {
+                *env.values.get_mut(&id).unwrap() = Binding::Initialised(value);
+                Ok(())
+            }
+
+            Some(Binding::Initialised(_)) => Err(EvalError::global(EvalErrorKind::Rebind)),
+
+            None => {
+                env.values.insert(id, Binding::Initialised(value));
+                Ok(())
+            }
+        }
+    }
+
+    fn extract_identifier(&self, node: ExprNode) -> Result<String, EvalError> {
+        let ExprNode { expr: Expr::Identifier(id), .. } = node else {
+            return Err(EvalError::global(EvalErrorKind::InvalidIdentifier));
+        };
+
+        Ok(id.to_string())
+    }
+
+    fn eval_bind(&mut self, assignable: Assignable, expr_node: ExprNode) -> StmtResult {
+        let value = self.eval_expr(expr_node)?;
+        self.bind_assignable(assignable, value)
+    }
+
+    fn bind_assignable(&mut self, assignable: Assignable, value: Value) -> StmtResult {
+        match assignable {
+            Assignable::Identifier(id_node) => self.bind(id_node, value),
+            Assignable::Pattern(ExprNode { expr: Expr::Pattern(p), .. }) => {
+                self.bind_pattern(p, value)
+            }
+            _ => Err(EvalError::global(EvalErrorKind::InvalidAssignable)),
+        }
+    }
+
+    fn bind_pattern(&mut self, pattern: Pattern, value: Value) -> StmtResult {
+        let available = match value {
+            Value::Construction(c) => c,
+            other => vec![other],
+        };
+
+        let has_rest = matches!(
+            pattern.elements.last().map(|e| &e.expr),
+            Some(Expr::Rest { .. })
+        );
+
+        let pattern_len = pattern.elements.len();
+
+        let required = if has_rest {
+            pattern_len.saturating_sub(1)
+        } else {
+            pattern_len
+        };
+
+        if available.len() < required {
+            return Err(EvalError::global(EvalErrorKind::PatternMismatch { 
+                expected: format!("Value of length {}", required), 
+                found: format!("Value of length {}", available.len()) 
+            }));
+        }
+
+        if !has_rest && available.len() != required {
+            return Err(EvalError::global(EvalErrorKind::PatternMismatch {
+                expected: format!("Value of length {}", required), 
+                found: format!("Value of length {}", available.len()) 
+            }));
+        }
+
+        let rest = if has_rest {
+            Value::Construction(available[required..].to_vec())
+        } else {
+            Value::Construction(Vec::new())
+        };
+
+        for (i, element) in pattern.elements.into_iter().enumerate() {
+            let is_last = i + 1 == pattern_len;
+
+            let value = if has_rest && is_last {
+                rest.clone()
+            } else {
+                available[i].clone()
+            };
+
+            self.bind_pattern_element(element, value, is_last, &rest)?;
+        }
+
+        Ok(())
+    }
+
+    fn bind_pattern_element(&mut self, element: ExprNode, value: Value, is_last: bool, rest: &Value) -> StmtResult {
+        match element.expr {
+            Expr::Bool(b) => {
+                let lhs = b.parse::<bool>().unwrap();
+                match value {
+                    Value::Bool(rhs) if lhs == rhs => Ok(()),
+                    found => Err(EvalError::global(EvalErrorKind::PatternMismatch { 
+                        expected: "Value of type bool".into(), 
+                        found: found.to_debug_string()
+                    }))
+                }
+            },
+            Expr::Int(i) => {
+                let lhs = i.parse::<i64>().unwrap();
+                match value {
+                    Value::Int(rhs) if lhs == rhs => Ok(()),
+                    found => Err(EvalError::global(EvalErrorKind::PatternMismatch { 
+                        expected: "Value of type int".into(), 
+                        found: found.to_debug_string() 
+                    }))
+                }
+            },
+            Expr::Float(f) => {
+                let lhs = f.parse::<f64>().unwrap();
+                match value {
+                    Value::Float(rhs) if lhs == rhs => Ok(()),
+                    found => Err(EvalError::global(EvalErrorKind::PatternMismatch { 
+                        expected: "Value of type float".into(), 
+                        found: found.to_debug_string() 
+                    }))
+                }
+            },
+            Expr::String(s) => {
+                match value {
+                    Value::String(rhs) if s == rhs => Ok(()),
+                    found => Err(EvalError::global(EvalErrorKind::PatternMismatch { 
+                        expected: "Value of type string".into(), 
+                        found: found.to_debug_string() 
+                    }))
+                }
+            },
+            Expr::Symbol(s) => {
+                match value {
+                    Value::Symbol(rhs) if s == rhs => Ok(()),
+                    found => Err(EvalError::global(EvalErrorKind::PatternMismatch { 
+                        expected: "Value of type symbol".into(), 
+                        found: found.to_debug_string() 
+                    }))
+                }
+            },
+            Expr::Pattern(p) => self.bind_pattern(p, value),
+            Expr::Identifier(_) => self.bind(element, value),
+            Expr::Wildcard => Ok(()),
+            Expr::Rest { identifier } => {
+                if is_last {
+                    return self.bind(*identifier, rest.clone());
+                } else {
+                    return Err(EvalError::global(EvalErrorKind::InvalidUseOfRest));
+                }
+            },
+            _ => return Err(EvalError::global(EvalErrorKind::InvalidPattern))
+        }
+    }
+
+    fn eval_expr(&mut self, expr_node: ExprNode) -> ExprResult {
+        let span = expr_node.span;
+
+        let result = match expr_node.expr {
+            Expr::Lambda { params, captures, bindings, body } =>
+                self.eval_lambda(params, captures, bindings, body),
+            Expr::Call { callee, args } => self.eval_call(callee, args),
+            Expr::Comparison { left, op, right } =>
+                self.eval_comparison(left, op, right),
+            Expr::Conditional { cond, then, do_else } =>
+                self.eval_conditional(cond, then, do_else),
+            Expr::Construction { elements } => self.eval_construction(elements),
+            Expr::Concatenation { left, right } =>
+                self.eval_concatenation(left, right),
+            Expr::Pipeline { input: _, stages: _ } => Ok(Value::Null), //self.eval_pipeline(input, stages),
+            Expr::ReducerStage { init: _, body: _ } => Ok(Value::Null),
+            Expr::Unary { op, expr } => self.eval_unary(op, expr),
+            Expr::Arithmetic { left, op, right } =>
+                self.eval_arithmetic(left, op, right),
+            Expr::Term { left, op, right } =>
+                self.eval_term(left, op, right),
+            Expr::Identifier(id) => self.eval_identifier(id),
+            Expr::Int(i) => self.eval_int(i),
+            Expr::Float(f) => self.eval_float(f),
+            Expr::Bool(b) => self.eval_bool(b),
+            Expr::String(s) => self.eval_string(s),
+            Expr::Symbol(s) => self.eval_symbol(s),
+            Expr::Annotation(_) => Ok(Value::Null),
+            Expr::Pattern(_) => Ok(Value::Null),
+            Expr::Wildcard => Ok(Value::Null),
+            Expr::Rest { .. } => Err(EvalError::global(EvalErrorKind::InvalidUseOfRest))
+        };
+
+        let result = result.map_err(|e: EvalError| e.with_span_if_missing(span))?;
+
+        if let Some((tag, payload)) = result.as_tagged_pair() {
+            if tag == "effect" {
+                return self.handle_effect_payload(payload).map_err(|e| e.with_span_if_missing(span));
+            }
+        }
+
+        Ok(result)
+    }
+
+    fn handle_effect_payload(&mut self, payload: &Value) -> ExprResult {
+        let Value::Construction(c) = payload else {
+            return Err(EvalError::global(EvalErrorKind::MalformedEffectPayload));
+        };
+
+        let mut options = HashMap::new();
+        for e in c {
+            let Some((tag, payload)) = e.as_tagged_pair() else {
+                return Err(EvalError::global(EvalErrorKind::MalformedEffectPayload));
+            };
+
+            options.insert(tag, payload);
+        };
+
+        match options.get("kind") {
+            Some(Value::String(kind)) if kind == "print" => {
+                let Some(message) = options.get("message") else {
+                    return Err(EvalError::global(EvalErrorKind::MalformedEffectPayload));
+                };
+
+                print!("{}", message.to_string());
+            },
+            Some(Value::String(kind)) if kind == "println" => {
+                let Some(message) = options.get("message") else {
+                    return Err(EvalError::global(EvalErrorKind::MalformedEffectPayload));
+                };
+
+                println!("{}", message.to_string());
+            },
+            Some(Value::String(kind)) if kind == "readline" => {
+                let mut input = String::new();
+                
+                io::stdout().flush().unwrap();
+                io::stdin().read_line(&mut input).unwrap();
+
+                return Ok(Value::String(input.trim_end().to_string()));
+            },
+            Some(Value::String(kind)) if kind == "load_module" => {
+                let (Some(Value::String(path)), Some(Value::String(namespace))) = (options.get("path"), options.get("namespace")) else {
+                    return Err(EvalError::global(EvalErrorKind::MalformedEffectPayload));
+                };
+
+                self.load_module(path.into(), namespace.into())?;
+            },
+            None => { return Err(EvalError::global(EvalErrorKind::MalformedEffectPayload)); },
+            _ => todo!()
+        };
+
+        Ok(Value::Null)
+    }
+
+    fn eval_lambda(
+        &mut self,
+        params: Vec<Assignable>,
+        captures: HashSet<String>,
+        bindings: HashSet<String>,
+        body: Vec<StmtNode>) -> ExprResult 
+    {
+        Ok(
+            Value::Lambda(
+                LambdaValue { params, body, bindings, captures, env: self.get_current_env() }
+            )
+        )
+    }
+
+    fn eval_call(&mut self, callee: Box<ExprNode>, args: Vec<ExprNode>) -> ExprResult {
+        let lambda = self.eval_expr(*callee)?;
+
+        match lambda {
+            Value::Lambda(
+                LambdaValue { params, body, bindings, captures, env }
+            ) => self.call_lambda(params, body, bindings, captures, env, args),
+            Value::Intrinsic(name) => self.call_intrinsic(name, args),
+            _ => Err(EvalError::global(EvalErrorKind::CallUncallable))
+        }
+    }
+
+    pub fn call_intrinsic(&mut self, name: String, args: Vec<ExprNode>) -> ExprResult {
+        let mut values = Vec::new();
+
+        for arg in args {
+            values.push(self.eval_expr(arg)?);
+        }
+
+        let Some(f) = self.intrinsics.get(&name) else {
+            return Err(EvalError::global(EvalErrorKind::UnknownIntrinsic));
+        };
+
+        f(self, values)
+    }
+
+    pub fn call_lambda(
+        &mut self, 
+        params: Vec<Assignable>, 
+        body: Vec<StmtNode>, 
+        bindings: HashSet<String>,
+        _captures: HashSet<String>,
+        env: Rc<RefCell<Env>>,
+        args: Vec<ExprNode>
+    ) -> ExprResult {
+        if params.len() != args.len() {
+            return Err(EvalError::global(EvalErrorKind::ArityMismatch));
+        }
+
+        let mut evaluated_args = Vec::new();
+
+        for arg in args {
+            evaluated_args.push(self.eval_expr(arg)?);
+        }
+
+        let call_env = Rc::new(RefCell::new(Env::new(bindings, Some(env))));
+
+        self.env_stack.push(call_env);
+
+        let result = (|| {
+            for (param, value) in params.into_iter().zip(evaluated_args.into_iter()) {
+                self.bind_assignable(param, value)?;
+            }
+
+            let mut last = Value::Null;
+
+            for stmt in body {
+                last = self.eval_stmt_value(stmt)?;
+            }
+
+            Ok(last)
+        })();
+
+        self.env_stack.pop();
+
+        result
+    }
+
+    fn eval_comparison(&mut self, left: Box<ExprNode>, op: ComparisonOp, right: Box<ExprNode>) -> ExprResult {
+        let left_val = self.eval_expr(*left)?;
+        let right_val = self.eval_expr(*right)?;
+        
+        let result = match op {
+            ComparisonOp::Equal => left_val.equals(&right_val),
+
+            ComparisonOp::Greater => match (left_val, right_val) {
+                (Value::Int(l), Value::Int(r)) => l > r,
+                (Value::Float(l), Value::Float(r)) => l > r,
+                (Value::String(l), Value::String(r)) => l > r,
+                _ => return Err(EvalError::global(EvalErrorKind::IncompatibleOperands)),
+            },
+
+            ComparisonOp::Less => match (left_val, right_val) {
+                (Value::Int(l), Value::Int(r)) => l < r,
+                (Value::Float(l), Value::Float(r)) => l < r,
+                (Value::String(l), Value::String(r)) => l < r,
+                _ => return Err(EvalError::global(EvalErrorKind::IncompatibleOperands)),
+            },
+
+            ComparisonOp::GreaterEq => match (left_val, right_val) {
+                (Value::Int(l), Value::Int(r)) => l >= r,
+                (Value::Float(l), Value::Float(r)) => l >= r,
+                (Value::String(l), Value::String(r)) => l >= r,
+                _ => return Err(EvalError::global(EvalErrorKind::IncompatibleOperands)),
+            },
+
+            ComparisonOp::LessEq => match (left_val, right_val) {
+                (Value::Int(l), Value::Int(r)) => l <= r,
+                (Value::Float(l), Value::Float(r)) => l <= r,
+                (Value::String(l), Value::String(r)) => l <= r,
+                _ => return Err(EvalError::global(EvalErrorKind::IncompatibleOperands)),
+            },
+        };
+
+        Ok(Value::Bool(result))
+    }
+
+    fn eval_conditional(&mut self, cond: Box<ExprNode>, then: Box<ExprNode>, do_else: Option<Box<ExprNode>>)
+        -> ExprResult 
+    {
+        let Value::Bool(cond_outcome) = self.eval_expr(*cond)? else {
+            return Err(EvalError::global(EvalErrorKind::NonBooleanConditional));
+        };
+
+        match cond_outcome {
+            true => self.eval_expr(*then),
+            false => {
+                if let Some(e) = do_else {
+                    self.eval_expr(*e)
+                } else {
+                    Ok(Value::Null)
+                }
+            }
+        }
+    }
+
+    fn eval_construction(&mut self, elements: Vec<ExprNode>) -> ExprResult {
+        let mut values = Vec::new();
+
+        for elem in elements {
+            values.push(self.eval_expr(elem)?);
+        }
+
+        Ok(Value::Construction(values))
+    }
+
+    fn eval_concatenation(&mut self, left: Box<ExprNode>, right: Box<ExprNode>) -> ExprResult {
+        let left_val = self.eval_expr(*left)?;
+        let right_val = self.eval_expr(*right)?;
+
+        let mut concat = Vec::new();
+
+        left_val.append_into(&mut concat);
+        right_val.append_into(&mut concat);
+
+        Ok(Value::Construction(concat))
+    }
+
+    fn eval_unary(&mut self, op: UnaryOp, expr: Box<ExprNode>) -> ExprResult {
+        let right_val = self.eval_expr(*expr)?;
+
+        match op {
+            UnaryOp::Inspect => Ok(Value::Symbol(right_val.inspect_type())),
+            UnaryOp::Not => {
+                return match right_val {
+                    Value::Bool(b) => Ok(Value::Bool(!b)),
+                    _ => Err(EvalError::global(EvalErrorKind::IncompatibleOperands))
+                }
+            },
+            UnaryOp::Negate => {
+                return match right_val {
+                    Value::Int(i) => Ok(Value::Int(-i)),
+                    Value::Float(f) => Ok(Value::Float(-f)),
+                    _ => Err(EvalError::global(EvalErrorKind::IncompatibleOperands))
+                }
+            },
+            UnaryOp::Rest => {
+                Err(EvalError::global(EvalErrorKind::InvalidUseOfRest))
+            }
+        }
+    }
+
+    fn eval_arithmetic(&mut self, left: Box<ExprNode>, op: ArithmeticOp, right: Box<ExprNode>) -> ExprResult {
+        let left_val = self.eval_expr(*left)?;
+        let right_val = self.eval_expr(*right)?;
+        
+        match (left_val, right_val) {
+            (Value::Int(lval), Value::Int(rval)) => match op {
+                ArithmeticOp::Add => Ok(Value::Int(lval + rval)),
+                ArithmeticOp::Sub => Ok(Value::Int(lval - rval))
+            },
+            (Value::Float(lval), Value::Float(rval)) => match op {
+                ArithmeticOp::Add => Ok(Value::Float(lval + rval)),
+                ArithmeticOp::Sub => Ok(Value::Float(lval - rval))
+            },
+            (Value::String(lval), Value::String(rval)) => match op {
+                ArithmeticOp::Add => Ok(Value::String(lval + &rval)),
+                _ => Err(EvalError::global(EvalErrorKind::IncompatibleOperands))
+            },
+            _ => Err(EvalError::global(EvalErrorKind::IncompatibleOperands))
+        }
+    }
+
+    fn eval_term(&mut self, left: Box<ExprNode>, op: TermOp, right: Box<ExprNode>) -> ExprResult {
+        let left_val = self.eval_expr(*left)?;
+        let right_expr = self.eval_expr(*right)?;
+        
+        match left_val {
+            Value::Int(lval) => {
+                let Value::Int(rval) = right_expr else {
+                    return Err(EvalError::global(EvalErrorKind::IncompatibleOperands));
+                };
+
+                match op {
+                    TermOp::Div => Ok(Value::Int(lval / rval)),
+                    TermOp::Mul => Ok(Value::Int(lval * rval))
+                }
+                
+            },
+            Value::Float(lval) => {
+                let Value::Float(rval) = right_expr else {
+                    return Err(EvalError::global(EvalErrorKind::IncompatibleOperands));
+                };
+
+                match op {
+                    TermOp::Div => Ok(Value::Float(lval / rval)),
+                    TermOp::Mul => Ok(Value::Float(lval * rval))
+                }
+            },
+            _ => Err(EvalError::global(EvalErrorKind::IncompatibleOperands))
+        }
+    }
+
+    fn lookup_in_env(env: Rc<RefCell<Env>>, id: String) -> ExprResult {
+        let mut current = Some(env);
+
+        while let Some(env_ref) = current {
+            let env = env_ref.borrow();
+
+            if let Some(binding) = env.values.get(&id) {
+                return match binding {
+                    Binding::Uninitialised => Err(EvalError::global(EvalErrorKind::UninitialisedBinding(id.into()))),
+                    Binding::Initialised(v) => Ok(v.clone()),
+                };
+            }
+
+            current = env.parent.clone();
+        }
+
+        Err(EvalError::global(EvalErrorKind::UnboundIdentifier(id.into())))
+    }
+
+    fn eval_identifier(&self, id: String) -> ExprResult {
+        let Some(current) = self.env_stack.last() else {
+            return Err(EvalError::global(EvalErrorKind::InvalidIdentifier));
+        };
+
+        Self::lookup_in_env(current.clone(), id)
+    }
+
+    fn eval_int(&self, val: String) -> ExprResult {
+        Ok(Value::Int(val.parse::<i64>().unwrap()))
+    }
+
+    fn eval_float(&self, val: String) -> ExprResult {
+        Ok(Value::Float(val.parse::<f64>().unwrap()))
+    }
+
+    fn eval_bool(&self, val: String) -> ExprResult {
+        Ok(Value::Bool(val.parse::<bool>().unwrap()))
+    }
+
+    fn eval_string(&self, val: String) -> ExprResult {
+        Ok(Value::String(String::from(val)))
+    } 
+
+    fn eval_symbol(&self, val: String) -> ExprResult {
+        Ok(Value::Symbol(String::from(val)))
+    }
+
+}
+
+#[derive(Debug, Clone)]
+pub enum Value {
+    Null,
+    Bool(bool),
+    Int(i64),
+    Float(f64),
+    String(String),
+    Symbol(String),
+    Construction(Vec<Value>),
+    // TaggedPair {
+    //     tag: Box<Value>,
+    //     value: Box<Value>
+    // },
+    Lambda(LambdaValue),
+    Intrinsic(String)
+}
+
+impl Value {
+    fn inspect_type(&self) -> String {
+        String::from(match self {
+            Value::Null => "null",
+            Value::Bool(_) => "bool",
+            Value::Int(_) => "int",
+            Value::Float(_) => "float",
+            Value::String(_) => "string",
+            Value::Symbol(_) => "symbol",
+            Value::Construction(_) => "construction",
+            Value::Lambda(_) => "lambda",
+            Value::Intrinsic(_) => "intrinsic"
+        })
+    }
+
+    fn append_into(self, out: &mut Vec<Value>) {
+        match self {
+            Value::Construction(elements) => out.extend(elements),
+            other => out.push(other),
+        }
+    }
+
+    pub fn to_debug_string(&self) -> String {
+        match self {
+            Value::Null => "null".into(),
+            Value::Bool(v) => v.to_string(),
+            Value::Int(v) => v.to_string(),
+            Value::Float(v) => v.to_string(),
+            Value::String(v) => format!("{:?}", v),
+            Value::Symbol(v) => format!(":{}", v),
+            Value::Construction(values) => {
+                let inner = values
+                    .iter()
+                    .map(|v| v.to_debug_string())
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                format!("{{{}}}", inner)
+            }
+            Value::Lambda(_) => "<lambda>".into(),
+            Value::Intrinsic(name) => format!("<intrinsic {}>", name),
+        }
+    }
+
+    pub fn to_string(&self) -> String {
+        match self {
+            Value::Null => "null".into(),
+            Value::Bool(v) => v.to_string(),
+            Value::Int(v) => v.to_string(),
+            Value::Float(v) => v.to_string(),
+            Value::String(v) => format!("{}", v),
+            Value::Symbol(v) => format!(":{}", v),
+            Value::Construction(values) => {
+                let inner = values
+                    .iter()
+                    .map(|v| v.to_debug_string())
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                format!("{{{}}}", inner)
+            }
+            Value::Lambda(_) => "<lambda>".into(),
+            Value::Intrinsic(name) => format!("<intrinsic {}>", name),
+        }
+    }
+
+    pub fn as_tagged_pair(&self) -> Option<(&str, &Value)> {
+        let Value::Construction(items) = self else {
+            return None;
+        };
+
+        let [tag, payload] = items.as_slice() else {
+            return None;
+        };
+
+        match tag {
+            Value::Symbol(s) => Some((s, payload)),
+            _ => None,
+        }
+    }
+
+    pub fn equals(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Value::Null, Value::Null) => true,
+            (Value::Bool(a), Value::Bool(b)) => a == b,
+            (Value::Int(a), Value::Int(b)) => a == b,
+            (Value::Float(a), Value::Float(b)) => a == b,
+            (Value::String(a), Value::String(b)) => a == b,
+            (Value::Symbol(a), Value::Symbol(b)) => a == b,
+
+            (Value::Construction(a), Value::Construction(b)) => {
+                a.len() == b.len()
+                    && a.iter().zip(b.iter()).all(|(x, y)| x.equals(y))
+            }
+
+            // Lambdas usually should not be comparable by value.
+            (Value::Lambda(_), Value::Lambda(_)) => false,
+
+            _ => false,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+
+pub struct LambdaValue {
+    pub params: Vec<Assignable>,
+    pub body: Vec<StmtNode>,
+    pub bindings: HashSet<String>,
+    pub captures: HashSet<String>,
+    pub env: Rc<RefCell<Env>>,
+}
+
+#[derive(Debug, Clone)]
+
+pub enum Binding {
+    Uninitialised,
+    Initialised(Value),
+}
+
+#[derive(Debug, Clone)]
+
+pub struct Env {
+    values: HashMap<String, Binding>,
+    parent: Option<Rc<RefCell<Env>>>,
+}
+
+impl Env {
+    pub fn new(bindings: HashSet<String>, parent: Option<Rc<RefCell<Env>>>) -> Self {
+        let mut values = HashMap::new();
+        for name in bindings {
+            values.insert(name.to_string(), Binding::Uninitialised);
+        }
+
+        Self {
+            values,
+            parent
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct EvalError{
+    pub kind: EvalErrorKind,
+    pub span: Option<Span>,
+}
+
+impl EvalError {
+    pub fn into_value(&self) -> Value {
+        self.kind.into_value()
+    }
+
+    pub fn _at(kind: EvalErrorKind, span: Span) -> Self {
+        Self { kind, span: Some(span) }
+    }
+
+    pub fn global(kind: EvalErrorKind) -> Self {
+        Self { kind, span: None }
+    }
+
+    pub fn with_span_if_missing(mut self, span: Span) -> Self {
+        if self.span.is_none() {
+            self.span = Some(span);
+        }
+        self
+    }
+
+    pub fn format_with_source(
+        &self,
+        source: &str,
+        line_starts: Vec<usize>,
+        file_name: &str,
+    ) -> String {
+        let message = self.message();
+
+        let Some(span) = self.span else {
+            return format!("{file_name} Runtime error: {message}");
+        };
+
+        let (line, col) = line_col(line_starts.clone(), span.start);
+        let text = line_text(source, line_starts.clone(), line);
+        let caret_pad = " ".repeat(col.saturating_sub(1));
+
+        format!(
+            "{file_name} Runtime error at line {line}, column {col}: {message}\n\n{line} | {text}\n{} | {caret_pad}^",
+            " ".repeat(line.to_string().len()),
+        )
+    }
+
+    fn message(&self) -> String {
+        match &self.kind {
+            EvalErrorKind::PatternMismatch { expected, found } => {
+                format!("pattern mismatch: expected {expected}, found {found}")
+            }
+            EvalErrorKind::UnboundIdentifier(id) => {
+                format!("unbound identifier `{id}`")
+            }
+            EvalErrorKind::UninitialisedBinding(id) => {
+                format!("binding `{id}` used before initialisation")
+            }
+            other => format!("{other:?}"),
+        }
+    }
+}
+
+fn line_col(line_starts: Vec<usize>, pos: usize) -> (usize, usize) {
+    let line_idx = match line_starts.binary_search(&pos) {
+        Ok(i) => i,
+        Err(i) => i.saturating_sub(1),
+    };
+
+    let line_start = line_starts.get(line_idx).copied().unwrap_or(0);
+
+    let line = line_idx + 1;
+    let col = pos - line_start + 1;
+
+    (line, col)
+}
+
+fn line_text(source: &str, line_starts: Vec<usize>, line: usize) -> String {
+    let start = line_starts[line - 1];
+    let end = if line < line_starts.len() {
+        line_starts[line] - 1
+    } else {
+        source.len()
+    };
+
+    source[start..end].trim_end_matches('\n').trim_end_matches('\r').into()
+}
+
+#[derive(Debug, Clone)]
+pub enum EvalErrorKind {
+    PatternMismatch {
+        expected: String,
+        found: String,
+    },
+    FailedToLoadModule(()/*Vec<String>*/),
+    FailedToOpenFile,
+    InvalidPattern,
+    InvalidIdentifier,
+    InvalidAssignable,
+    Rebind,
+    UnboundIdentifier(String),
+    UninitialisedBinding(String),
+    IncompatibleOperands,
+    NonBooleanConditional,
+    CallUncallable,
+    ArityMismatch,
+    MalformedEffectPayload,
+    InvalidUseOfRest,
+    UnknownIntrinsic,
+    MissingEnv
+}
+
+impl EvalErrorKind {
+    pub fn into_value(&self) -> Value {
+        let variant = match self {
+            EvalErrorKind::InvalidIdentifier => "InvalidIdentifier",
+            EvalErrorKind::InvalidAssignable => "InvalidAssignable",
+            EvalErrorKind::InvalidPattern => "InvalidPattern",
+            EvalErrorKind::PatternMismatch { .. } => "PatternMismatch",
+            EvalErrorKind::FailedToOpenFile => "FailedToOpenFile",
+            EvalErrorKind::FailedToLoadModule(_) => "FailedToOpenModule",
+            EvalErrorKind::Rebind => "Rebind",
+            EvalErrorKind::UnboundIdentifier(_) => "UnboundIdentifier",
+            EvalErrorKind::UninitialisedBinding(_) => "UninitialisedBinding",
+            EvalErrorKind::IncompatibleOperands => "IncompatibleOperands",
+            EvalErrorKind::NonBooleanConditional => "NonBooleanConditional",
+            EvalErrorKind::CallUncallable => "CallUncallable",
+            EvalErrorKind::ArityMismatch => "ArityMismatch",
+            EvalErrorKind::MalformedEffectPayload => "MalformedEffectPayload",
+            EvalErrorKind::InvalidUseOfRest => "InvalidUseOfRest",
+            EvalErrorKind::UnknownIntrinsic => "UnknownIntrinsic",
+            EvalErrorKind::MissingEnv => "MissingEnv"
+        };
+
+        Value::Construction(vec![
+            Value::Symbol("error".into()),
+            Value::Construction(vec![
+                Value::Symbol("variant".into()),
+                Value::Symbol(variant.into()),
+            ]),
+        ])
+    }
+}
+
+type StmtResult = Result<(), EvalError>;
+pub type ExprResult = Result<Value, EvalError>;
+type IntrinsicFn = fn(&mut Evaluator, Vec<Value>) -> ExprResult;

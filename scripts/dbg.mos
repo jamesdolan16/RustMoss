@@ -1,0 +1,6 @@
+log := [message -> {:effect
+    {
+        {:kind "print"}
+        {:message message}
+    }
+}]

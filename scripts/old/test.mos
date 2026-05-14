@@ -1,0 +1,51 @@
+print := [message -> {:effect {{:kind "print"} {:message message}}}]
+
+[loadm "scripts/mod.mos" "mod"]
+[mod_println "Hello, World!"]
+
+foldl := [xs f i ->
+    if xs = {} then i
+    else [[-> 
+        {head ..tail} := xs
+        [foldl tail f [f i head]]
+    ]]
+]
+
+foldr := [xs f i ->
+    if xs = {} then i
+    else [[->
+        {head ..tail} := xs
+        [f [foldr tail f i] head]
+    ]]
+]
+
+find_not := [xs cond ->
+    if xs = {} then :null else [[->
+        {head ..tail} := xs
+        if [cond head] then [find_not tail cond] else head
+    ]]
+]
+
+match := [value cases ->
+    found := [find_not cases [{cond do} -> 
+        outcome := [try [-> [cond value]]]
+        if ?outcome = :construction then [[->
+            {tag ..rest} := outcome
+            if tag = :error then [[->
+                {{:variant variant}} := rest
+                if variant = :PatternMismatch then false else true
+            ]]
+            else true
+        ]]
+        else true
+    ]]
+    if found = :null then found else [[->
+        {_ do} := found
+        [do]
+    ]]
+]
+
+/*[match {1 2 3} {
+    {[{4 2 v} -> :null] [-> [println "1 2 v"]]}
+    {[{1 2 v} -> :null] [-> [println "_ _ _"]]}
+}]*/

@@ -1,0 +1,19 @@
+[loadm "scripts/io.mos" "io"]
+[loadm "scripts/list.mos" "l"]
+
+gather := [->
+    list := {}
+    loop := [done list ->
+        if done = true then list
+        else [[->
+            input := [io_readln]
+            if input = "" then [loop true list]
+            else [loop false list|input]
+        ]]
+    ]
+    [loop false list]
+]
+
+[io_println "Welcome to friend lister, please enter your friends, when you're done simply enter an empty line"]
+friends := [gather]
+[io_print_all [l_intersperse_n friends "\n" 1]]

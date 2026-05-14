@@ -1,0 +1,106 @@
+/*
+    List Library
+*/
+[loadm "scripts/logic.mos" "lg"]
+[loadm "scripts/dbg.mos" "dbg"]
+
+/**
+ *  Left-Associative fold over xs using lambda f starting from i
+ */
+foldl := [xs f i ->
+    if xs = {} then i
+    else [[-> 
+        {head ..tail} := xs
+        [foldl tail f [f i head]]
+    ]]
+]
+
+/**
+ *  Right-Associative fold over xs using lambda f starting from i
+ */
+foldr := [xs f i ->
+    if xs = {} then i
+    else [[->
+        {head ..tail} := xs
+        [f [foldr tail f i] head]
+    ]]
+]
+
+/*
+ *  Map f to xs
+ */
+map := [xs f ->
+    [foldl xs [acc x -> acc|{[f x]}] {}]
+]
+
+/*
+ *  Map f to xs and flatten the result once
+ */
+flatmap := [xs f ->
+    [foldl xs [acc x -> acc|[f x]] {}]
+]
+
+/*
+ *  Reverse xs
+ */
+reverse := [xs ->
+    [foldl xs [acc x -> x|acc] {}]
+]
+
+/*
+ *  First xent in xs
+ */
+first := [{head ..tail} -> head]
+
+/*
+ *  Last xent in xs
+ */
+last := [xs ->
+    [first [reverse xs]]
+]
+
+/*
+ *  Elements between start and end inclusive
+ *  Note: Does not support negative indices start and end
+ */
+between := [xs start end ->
+    next := [xs i acc ->
+        if xs = {} then acc
+        else [[->
+            {head ..tail} := xs
+
+            if i = end then acc|head 
+            else if i >= start then [next tail i + 1 acc|head]
+            else [next tail i + 1 acc]
+        ]]
+    ]
+    [next xs 0 {}]
+]
+
+/*
+ * Element at i in xs
+ * Note: Does not support negative value for i
+ */
+get := [xs i -> [between xs i i]]
+
+length := [xs -> [foldl xs [acc x -> acc + 1] 0]]
+
+first_n := [xs n -> [between xs 0 n - 1]]
+
+last_n := [xs n -> 
+    len := [length xs]
+    [between xs (len - n) (len - 1)]
+]
+
+intersperse_n := [xs x n ->
+    loop := [xs i acc ->
+        if [lg_and [-> xs = {}] [-> i = n]] then acc|x
+        else if xs = {} then acc
+        else [[->
+            {head ..tail} := xs
+            if i = n then [loop tail 1 acc|x|head]
+            else [loop tail (i + 1) acc|head]
+        ]]
+    ]
+    [loop xs 0 {}]
+]

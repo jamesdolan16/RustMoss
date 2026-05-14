@@ -1,0 +1,28 @@
+/*
+    IO Module
+*/
+[loadm "scripts/list.mos" "l"]
+
+print := [message -> {:effect
+    {
+        {:kind "print"}
+        {:message message}
+    }
+}]
+
+println := [message -> {:effect
+    {
+        {:kind "println"}
+        {:message message}
+    }
+}]
+
+print_all := [messages ->
+    [l_map messages [m -> [print m]]]
+]
+
+readln := [-> {:effect
+    {
+        {:kind "readline"}
+    }
+}]

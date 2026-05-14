@@ -1,0 +1,17 @@
+/*
+    Logic Library
+*/
+
+and := [x y ->
+    if [x] then
+        if [y] then true 
+        else false
+    else false
+]
+
+or := [x y ->
+    if [x] then true
+    else
+        if [y] then true
+        else false
+]

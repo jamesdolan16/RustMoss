@@ -1,0 +1,113 @@
+{:__effect 
+    {
+        {:kind :io}
+        {:op :fread}
+        {:payload 
+            {
+                {:fd :stdin}
+                {:mode :line}
+            }
+        }
+    }
+}
+
+match_tag := [val cases ->
+    {tag body} := val
+    cases ~> :null [a e ->
+        {cond do} := e
+        if cond = tag then {:reduced [do]}
+        else a
+    ]
+]
+
+/** Result<T> -> T */
+ok_or := [result fallback ->
+    {tag content} := result
+    return := [match_tag {
+        {[x -> x = :ok]
+            [[-> content]]
+        }
+        {[x -> x = :err]
+            [[-> [fallback result]]]
+        }
+    }]
+    //... Necessary type checking of return value ...
+    return
+]
+
+/** Option<T> -> T */
+unwrap_or := [option fallback ->
+    {tag content} := option
+    return := [match tag {
+        {[x -> x = :some]
+            [[-> content]]
+        }
+        {[x -> x = :none]
+            [[-> [fallback option]]]
+        }
+    }]
+    //... Necessary type checking of return value ...
+    return
+]
+
+unwrap_or := [option fallback ->
+    return := [match option {
+        [{:some val} -> val]
+        [{:none _} -> [fallback option]]
+    }]
+]
+
+// Data representation of Result::ok<T>
+{:result 
+    {:ok val}
+}
+
+// Data representation of Result::err<E> returned by a divison by zero error
+{:result 
+    {:err
+        {:division_by_zero_error 
+            {
+                {:message "Cannot divide by 0"}
+                {:file "testfile.mos"}
+                {:span {0 5}}
+            }
+        }
+    }
+}
+
+[loadm "module.mos" "m" {"func1" "func2"}]
+
+// ?m_func1 => :lambda
+// ?m_func2 => :lambda
+
+ok := [v -> {:result {:ok v}}]
+err := [e -> {:result {:err e}}]
+
+/** Result<T> -> (T -> U) -> Result<U> */
+map := [{:result r} f ->
+    [match r {
+        [{:ok v} -> [ok [f v]]]
+        [{:err e} -> [err e]]
+    }]
+]
+
+/** Result<T> -> (T -> A) -> (E -> A) -> A */
+fold := [{:result r} on_ok on_err ->
+    [match r {
+        [{:ok v} -> [on_ok v]]
+        [{:err e} -> [on_err e]]
+    }]
+]
+
+/** Result<T> -> (T -> Result<U>) -> Result<U> */
+bind := [{:result r} f -> 
+    [match r {
+        [{:ok v} -> [f v]]
+        [{:err e} -> [err e]]
+    }]
+]
+
+shape_circle := [radius -> {:shape {:circle {:radius radius}}}]
+shape_rect := [width height -> {:shape {:rect {{:width width} {:height height}}}}]
+shape_point := [-> {:shape {:point}}]
+
