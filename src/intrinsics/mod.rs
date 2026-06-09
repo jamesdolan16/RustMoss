@@ -3,17 +3,11 @@ use crate::{evaluator::{EvalError, EvalErrorKind, Evaluator, ExprResult, LambdaV
 pub fn i_try(evaluator: &mut Evaluator, args: Vec<Value>) -> ExprResult {
     let [arg]: [Value; 1] = args.try_into().map_err(|_| EvalError::global(EvalErrorKind::ArityMismatch))?;
 
-    let Value::Lambda(LambdaValue {
-        params, 
-        body, 
-        bindings, 
-        captures, 
-        env
-    }) = arg else {
+    let Value::Lambda(l) = arg else {
         return Err(EvalError::global(EvalErrorKind::IncompatibleOperands));
     };
 
-    match evaluator.call_lambda(params, body, bindings, captures, env, Vec::new()) {
+    match evaluator.call_lambda(l, Vec::new()) {
         Ok(v) => Ok(v),
         Err(e) => Ok(e.into_value())
     }

@@ -39,13 +39,10 @@ match := [value cases ->
         ]]
         else true
     ]]
-    if found = :null then found else [[->
-        {_ do} := found
-        [do]
-    ]]
+    if found = :null then found else [[{_ do} -> [do]] found]
 ]
 
-/*[match {1 2 3} {
+[match {1 2 3} {
     {[{4 2 v} -> :null] [-> [println "1 2 v"]]}
     {[{1 2 v} -> :null] [-> [println "_ _ _"]]}
-}]*/
+}]

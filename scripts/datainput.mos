@@ -1,0 +1,99 @@
+[loadm "scripts/file.mos" "f"]
+[loadm "scripts/io.mos" "io"]
+[loadm "scripts/dbg.mos" "dbg"]
+[loadm "scripts/kvlist.mos" "kv"]
+[loadm "scripts/list.mos" "l"]
+
+menu := [state ->
+    opts := [kv_pipe {
+        kv_new
+        [opts -> [kv_insert opts "a" {"Define an entity type" define}]]
+        [opts -> [kv_insert opts "b" {"List entity types" list}]]
+        [opts -> [kv_insert opts "c" {"Input entities" input}]]
+        [opts -> [kv_insert opts "d" {"Save and quit" close}]]
+    }]
+    [io_println "\nPlease select from the following options:\n"]
+    [io_print [l_foldl opts [acc {key {opt _}} -> acc + key + ") " + opt + "\n"] ""]]
+
+    prompt := [->
+        [io_print ">"]
+        opt := [kv_get opts [io_readln]]
+        if opt = :null then [[->
+            [io_println "Invalid selection"]
+            [prompt]
+        ]] else [[->
+            {_ fn} := opt
+            [io_print "\n"]
+            [fn state]
+        ]]
+    ]
+    
+    newstate := [prompt]
+    /*[dbg_log newstate]*/
+    [menu newstate]
+]
+
+define := [state ->
+    [io_print "Enter the name of this entity type, or <return> to cancel: "]
+    type := [io_readln]
+    if !(type = "") then [[->
+        attr_prompt := [attrs ->
+            [io_print "Enter a attribute, or <return> to stop: "]
+            attr := [io_readln]
+            if !(attr = "") then [[->
+                [attr_prompt attrs|attr]
+            ]] else attrs
+        ]
+        existing := [kv_get state "types"]
+        if existing = :null then [kv_pipe {
+            [-> [kv_insert state "types" {{type [attr_prompt {}]}}]]
+            [-> [kv_insert state "entities" {type {}}]]
+        }]
+        else [kv_pipe {
+            [-> [kv_insert state "types" existing|{{type [attr_prompt {}]}}]]
+            [-> [kv_insert state "entities" {type {}}]]
+        }]
+    ]]
+]
+
+list := [state ->
+    types := [kv_get state "types"]
+    if types = :null then [io_println "Nothing to show..."]
+    else [[->
+        [io_print [l_foldl types [acc {type attrs} -> 
+            acc + type + ": " + [l_foldl attrs [acc attr -> acc + " " + attr] ""] + "\n\n"
+        ] ""]]
+    ]]
+    state
+]
+
+input := [state ->
+    [io_println "Enter the name of the entity you would like to input, or <return> to cancel: "]
+    typename := [io_readln]
+    if !(typename = "") then [[->
+        types := [kv_get state "types"]
+        if !(types = :null) then [[->
+            typefields := [kv_get types typename]
+            if !(typefields = :null) then [[->
+                entities := [l_foldl typefields [acc head ->
+                    [io_print "Enter " + head + ": "]
+                    [kv_insert acc head [io_readln]]  
+                ] [kv_new {}]]
+                entities := [kv_get state "entities"]
+                this := [kv_get entities typename]
+                [kv_insert state "entities" [kv_insert entities typename this|entities]]
+            ]]
+        ]]
+    ]]
+]
+
+close := [state ->
+    [io_println "close"]
+]
+
+[io_println "~~ Welcome to DataInput ~~"]
+[menu [kv_pipe {
+    kv_new
+    [xs -> [kv_insert xs "types" {}]]
+    [xs -> [kv_insert xs "entities" {}]]
+}]]

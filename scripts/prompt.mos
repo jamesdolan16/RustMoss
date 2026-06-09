@@ -1,7 +1,9 @@
 [loadm "scripts/io.mos" "io"]
 [loadm "scripts/list.mos" "l"]
 
-gather := [->
+[io_print {:effect {{:kind "rand"} {:low 0} {:high 10}}}]
+
+/*gather := [->
     list := {}
     loop := [done list ->
         if done = true then list
@@ -16,4 +18,4 @@ gather := [->
 
 [io_println "Welcome to friend lister, please enter your friends, when you're done simply enter an empty line"]
 friends := [gather]
-[io_print_all [l_intersperse_n friends "\n" 1]]
+[io_print_all [l_intersperse_n friends "\n" 1]]*/

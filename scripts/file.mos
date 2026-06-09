@@ -1,0 +1,16 @@
+[loadm "scripts/dbg.mos" "dbg"]
+
+fopen := [path mode -> {:effect
+    {
+        {:kind "fopen"}
+        {:path path}
+        {:mode mode}
+    }
+}]
+
+fread := [handle -> {:effect
+    {
+        {:kind "fread"}
+        {:handle handle}
+    }
+}]

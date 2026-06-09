@@ -28,10 +28,6 @@
           ]
         },
         {
-          "name": "comment.line.double-slash.moss",
-          "match": "//.*"
-        },
-        {
           "name": "comment.block.moss",
           "begin": "/\\*",
           "end": "\\*/"

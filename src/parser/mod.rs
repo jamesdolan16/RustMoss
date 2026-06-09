@@ -567,25 +567,30 @@ impl<'a> Parser<'a> {
     }
 
     pub fn try_application(&mut self) -> Option<ExprNode> {
-        let Some(tok) = self.peek().cloned() else {
+        let start = self.index;
+
+        let tok = self.peek().cloned()?;
+
+        if tok.kind != TokenKind::LBrack {
             return None;
-        };
-
-        if tok.kind == TokenKind::LBrack {
-            self.bump();
-
-            let Some(expr) = self.try_lambda().or_else(|| self.call().ok()) else {
-                return None;
-            };
-
-            if !self.consume(TokenKind::RBrack) {
-                return None;
-            }
-
-            return Some(expr)
         }
 
-        None
+        self.bump();
+
+        let expr = match self.try_lambda().or_else(|| self.call().ok()) {
+            Some(expr) => expr,
+            None => {
+                self.index = start;
+                return None;
+            }
+        };
+
+        if !self.consume(TokenKind::RBrack) {
+            self.index = start;
+            return None;
+        }
+
+        Some(expr)
     }
 
     pub fn call(&mut self) -> ExprResult {
@@ -618,11 +623,13 @@ impl<'a> Parser<'a> {
 
         let tok = self.peek().cloned()?;
 
-        let params = self.lambda_params();
+        let Some(params) = self.lambda_params() else {
+            self.index = start;
+            return None;
+        };
 
         if !self.consume(TokenKind::Arrow) {
             self.index = start;
-
             return None;
         }
 
@@ -645,7 +652,6 @@ impl<'a> Parser<'a> {
         Some(ExprNode {
             expr: Expr::Lambda {
                 params,
-                captures: HashSet::new(),
                 bindings: HashSet::new(),
                 body,
             },
@@ -653,18 +659,19 @@ impl<'a> Parser<'a> {
         })
     }
 
-    pub fn lambda_params(&mut self) -> Vec<Assignable> {
+    pub fn lambda_params(&mut self) -> Option<Vec<Assignable>> {
         let mut assignables = Vec::new();
 
         while !self.check(TokenKind::Arrow) {
-            if let Ok(assignable) = self.assignable() {
-                assignables.push(assignable);
-            } else {
-                break;
+            match self.peek_kind()? {
+                TokenKind::Atom(_) | TokenKind::LBrace => {
+                    assignables.push(self.assignable().ok()?);
+                }
+                _ => return None,
             }
         }
 
-        assignables
+        Some(assignables)
     }
 
     pub fn try_parenthesised_expression(&mut self) -> Option<ExprNode> {
@@ -684,9 +691,8 @@ impl<'a> Parser<'a> {
     }
 
     pub fn try_construction(&mut self) -> Option<ExprNode> {
-        let Some(tok) = self.peek().cloned() else {
-            return None;
-        };
+        let start = self.index;
+        let tok = self.peek().cloned()?;
 
         if !self.consume(TokenKind::LBrace) {
             return None;
@@ -695,10 +701,13 @@ impl<'a> Parser<'a> {
         let mut elements = Vec::new();
 
         while !self.consume(TokenKind::RBrace) {
-            let Ok(element) = self.expression() else {
-                return None;
-            };
-            elements.push(element);
+            match self.expression() {
+                Ok(element) => elements.push(element),
+                Err(_) => {
+                    self.index = start;
+                    return None;
+                }
+            }
         }
 
         let span = Span { 
@@ -706,11 +715,9 @@ impl<'a> Parser<'a> {
             end: elements.last().map(|s| s.span.end).unwrap_or(tok.span.end)
         };
 
-        let expr = Expr::Construction { elements };
-
         Some(ExprNode {
-            expr,
-            span
+            expr: Expr::Construction { elements },
+            span,
         })
     }
     
@@ -765,6 +772,21 @@ impl<'a> Parser<'a> {
                 Some('\\') => out.push('\\'),
                 Some('"') => out.push('"'),
                 Some('\'') => out.push('\''),
+                Some('x') => {
+                    let hi = chars.next().and_then(|c| c.to_digit(16));
+                    let lo = chars.next().and_then(|c| c.to_digit(16));
+
+                    match (hi, lo) {
+                        (Some(hi), Some(lo)) => {
+                            let byte = ((hi << 4) | lo) as u8;
+                            out.push(byte as char);
+                        }
+                        _ => {
+                            out.push('\\');
+                            out.push('x');
+                        }
+                    }
+                }
                 Some(other) => {
                     out.push('\\');
                     out.push(other);
@@ -774,6 +796,10 @@ impl<'a> Parser<'a> {
         }
 
         out
+    }
+
+    fn hex_digit(c: char) -> Option<u8> {
+        c.to_digit(16).map(|d| d as u8)
     }
 }
 
@@ -868,7 +894,6 @@ pub enum Expr {
     },
     Lambda {
         params: Vec<Assignable>,
-        captures: HashSet<String>,
         bindings: HashSet<String>,
         body: Vec<StmtNode>
     },

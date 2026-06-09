@@ -1,6 +1,19 @@
-log := [message -> {:effect
+out := [message -> {:effect
     {
         {:kind "print"}
         {:message message}
     }
 }]
+
+time := [-> {:effect
+    {
+        {:kind "time"}
+    }
+}]
+
+log := [message ->
+    [out [time]]
+    [out " - "]
+    [out message]
+    [out "\n"]
+]

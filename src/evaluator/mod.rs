@@ -1,4 +1,6 @@
-use std::{cell::RefCell, collections::{HashMap, HashSet}, fs, io::{self, Write}, rc::Rc};
+use std::{cell::RefCell, collections::{HashMap, HashSet}, fs::{self, File, OpenOptions}, io::{self, Read, Write}, rc::Rc, time::{SystemTime, UNIX_EPOCH}};
+
+use rand::Rng;
 
 use crate::{lexer::{SourceFile, token::Span}, moss::run_program, parser::{ArithmeticOp, Assignable, ComparisonOp, Expr, ExprNode, Pattern, Program, Stmt, StmtNode, TermOp, UnaryOp}};
 use crate::intrinsics;
@@ -7,6 +9,7 @@ pub struct Evaluator {
     env_stack: Vec<Rc<RefCell<Env>>>,
     _call_stack: Vec<String>,
     intrinsics: HashMap<String, IntrinsicFn>,
+    file_handles: Vec<File>
 }
 
 impl Evaluator {
@@ -15,6 +18,7 @@ impl Evaluator {
             env_stack: Vec::new(),
             _call_stack: Vec::new(),
             intrinsics: HashMap::new(),
+            file_handles: Vec::new()
         }
     }
 
@@ -282,8 +286,8 @@ impl Evaluator {
         let span = expr_node.span;
 
         let result = match expr_node.expr {
-            Expr::Lambda { params, captures, bindings, body } =>
-                self.eval_lambda(params, captures, bindings, body),
+            Expr::Lambda { params, bindings, body } =>
+                self.eval_lambda(params, bindings, body),
             Expr::Call { callee, args } => self.eval_call(callee, args),
             Expr::Comparison { left, op, right } =>
                 self.eval_comparison(left, op, right),
@@ -366,6 +370,87 @@ impl Evaluator {
 
                 self.load_module(path.into(), namespace.into())?;
             },
+            Some(Value::String(kind)) if kind == "rand" => {
+                let (Some(Value::Int(low)), Some(Value::Int(high))) = (options.get("low"), options.get("high")) else {
+                    return Err(EvalError::global(EvalErrorKind::MalformedEffectPayload));
+                };
+
+                return Ok(Value::Int(rand::thread_rng().gen_range(*low..=*high)))
+            },
+            Some(Value::String(kind)) if kind == "time" => {
+                let now = SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .unwrap();
+                
+                return Ok(Value::Int(i64::try_from(now.as_secs()).unwrap()))
+            },
+            Some(Value::String(kind)) if kind == "fopen" => {
+                let (Some(Value::String(path)), Some(Value::String(mode))) = (options.get("path"), options.get("mode")) else {
+                    return Err(EvalError::global(EvalErrorKind::MalformedEffectPayload));
+                };
+
+                let mut options = OpenOptions::new();
+                if mode.contains("r") {
+                    options.read(true);
+                }
+                
+                if mode.contains("w") {
+                    options.write(true);
+                }
+                
+                if mode.contains("+") {
+                    options.create(true);
+                }
+
+                let Ok(handle) = options.open(path) else {
+                    return Err(EvalError::global(EvalErrorKind::FailedToOpenFile));
+                };
+
+                self.file_handles.push(handle);
+
+                return Ok(Value::Construction(vec![
+                    Value::Symbol("file_handle".into()),
+                    Value::Construction(vec![
+                        Value::Construction(vec![
+                            Value::Symbol("id".into()),
+                            Value::Int((self.file_handles.len() - 1) as i64)
+                        ]),
+                        Value::Construction(vec![
+                            Value::Symbol("path".into()),
+                            Value::String(path.to_string())
+                        ]),
+                        Value::Construction(vec![
+                            Value::Symbol("mode".into()),
+                            Value::String(mode.to_string())
+                        ])
+                    ])
+                ]));
+            },
+            Some(Value::String(kind)) if kind == "fread" => {
+                let Some(rt_handle) = options.get("handle") else {
+                    return Err(EvalError::global(EvalErrorKind::MalformedEffectPayload));
+                };
+                
+                let Some(("file_handle", body)) = rt_handle.as_tagged_pair() else {
+                    return Err(EvalError::global(EvalErrorKind::MalformedEffectPayload));
+                };
+
+                let Some(fields) = body.as_kv_list() else {
+                    return Err(EvalError::global(EvalErrorKind::MalformedEffectPayload));
+                };
+
+                let Some(Value::Int(handle_id)) = fields.get("id") else {
+                    return Err(EvalError::global(EvalErrorKind::MalformedEffectPayload));
+                };
+
+                let Some(handle) = self.file_handles.get_mut(*handle_id as usize) else {
+                    return Err(EvalError::global(EvalErrorKind::InvalidHandle))
+                };
+
+                let mut buf = String::new();
+                let _ = handle.read_to_string(&mut buf);
+                return Ok(Value::String(buf));
+            }
             None => { return Err(EvalError::global(EvalErrorKind::MalformedEffectPayload)); },
             _ => todo!()
         };
@@ -376,83 +461,148 @@ impl Evaluator {
     fn eval_lambda(
         &mut self,
         params: Vec<Assignable>,
-        captures: HashSet<String>,
         bindings: HashSet<String>,
         body: Vec<StmtNode>) -> ExprResult 
     {
         Ok(
             Value::Lambda(
-                LambdaValue { params, body, bindings, captures, env: self.get_current_env() }
+                LambdaValue { params, body, bindings, env: self.get_current_env() }
             )
         )
     }
 
     fn eval_call(&mut self, callee: Box<ExprNode>, args: Vec<ExprNode>) -> ExprResult {
-        let lambda = self.eval_expr(*callee)?;
+        let callee_value = self.eval_expr(*callee)?;
 
-        match lambda {
-            Value::Lambda(
-                LambdaValue { params, body, bindings, captures, env }
-            ) => self.call_lambda(params, body, bindings, captures, env, args),
+        let mut arg_values = Vec::new();
+        for arg in args {
+            arg_values.push(self.eval_expr(arg)?);
+        }
+
+        self.call_value(callee_value, arg_values)
+    }
+
+    fn call_value(&mut self, callee: Value, args: Vec<Value>) -> ExprResult {
+        match callee {
+            Value::Lambda(lambda) => self.call_lambda(lambda, args),
             Value::Intrinsic(name) => self.call_intrinsic(name, args),
-            _ => Err(EvalError::global(EvalErrorKind::CallUncallable))
+            _ => Err(EvalError::global(EvalErrorKind::CallUncallable)),
         }
     }
 
-    pub fn call_intrinsic(&mut self, name: String, args: Vec<ExprNode>) -> ExprResult {
-        let mut values = Vec::new();
-
-        for arg in args {
-            values.push(self.eval_expr(arg)?);
-        }
-
+    pub fn call_intrinsic(&mut self, name: String, args: Vec<Value>) -> ExprResult {
         let Some(f) = self.intrinsics.get(&name) else {
             return Err(EvalError::global(EvalErrorKind::UnknownIntrinsic));
         };
 
-        f(self, values)
+        f(self, args)
     }
 
     pub fn call_lambda(
         &mut self, 
-        params: Vec<Assignable>, 
-        body: Vec<StmtNode>, 
-        bindings: HashSet<String>,
-        _captures: HashSet<String>,
-        env: Rc<RefCell<Env>>,
-        args: Vec<ExprNode>
+        mut lambda: LambdaValue,
+        mut args: Vec<Value>
     ) -> ExprResult {
-        if params.len() != args.len() {
-            return Err(EvalError::global(EvalErrorKind::ArityMismatch));
-        }
+        loop {
+            let LambdaValue {
+                params,
+                body,
+                bindings,
+                env,
+            } = lambda.clone();
 
-        let mut evaluated_args = Vec::new();
-
-        for arg in args {
-            evaluated_args.push(self.eval_expr(arg)?);
-        }
-
-        let call_env = Rc::new(RefCell::new(Env::new(bindings, Some(env))));
-
-        self.env_stack.push(call_env);
-
-        let result = (|| {
-            for (param, value) in params.into_iter().zip(evaluated_args.into_iter()) {
-                self.bind_assignable(param, value)?;
+            if params.len() != args.len() {
+                return Err(EvalError::global(EvalErrorKind::ArityMismatch));
             }
 
-            let mut last = Value::Null;
+            let call_env = Rc::new(RefCell::new(Env::new(bindings, Some(env))));
+            self.env_stack.push(call_env);
 
-            for stmt in body {
-                last = self.eval_stmt_value(stmt)?;
+            let outcome: Result<TailOutcome, EvalError> = (|| {
+                for (param, value) in params.into_iter().zip(args.into_iter()) {
+                    self.bind_assignable(param, value)?;
+                }
+
+                let mut body = body.clone();
+
+                let Some(tail) = body.pop() else {
+                    return Ok(TailOutcome::Value(Value::Null));
+                };
+
+                for stmt in body {
+                    self.eval_stmt_value(stmt)?;
+                }
+
+                match tail.stmt {
+                    Stmt::BindStmt { .. } => {
+                        let v = self.eval_stmt_value(tail)?;
+                        Ok(TailOutcome::Value(v))
+                    },
+                    Stmt::ExprStmt { expr } => {
+                        self.eval_tail_expr(expr)
+                    }
+                }
+            })();
+
+            self.env_stack.pop();
+
+            match outcome? {
+                TailOutcome::Value(v) => return Ok(v),
+
+                TailOutcome::Call {
+                    callee: Value::Lambda(next),
+                    args: next_args,
+                } => {
+                    lambda = next;
+                    args = next_args;
+                    continue;
+                }
+
+                TailOutcome::Call { callee, args } => {
+                    return self.call_value(callee, args);
+                }
+            }
+        }
+    }
+
+    fn eval_tail_expr(&mut self, expr: ExprNode) -> Result<TailOutcome, EvalError> {
+        match expr.expr {
+            Expr::Call { callee, args } => {
+                let callee = self.eval_expr(*callee)?;
+
+                let mut values = Vec::new();
+                for arg in args {
+                    values.push(self.eval_expr(arg)?);
+                }
+
+                match callee {
+                    Value::Lambda(lambda) => Ok(TailOutcome::Call {
+                        callee: Value::Lambda(lambda),
+                        args: values,
+                    }),
+                    other => {
+                        // fallback: call normally if intrinsic, or error
+                        self.call_value(other, values).map(TailOutcome::Value)
+                    }
+                }
             }
 
-            Ok(last)
-        })();
+            Expr::Conditional { cond, then, do_else } => {
+                let Value::Bool(b) = self.eval_expr(*cond)? else {
+                    return Err(EvalError::global(EvalErrorKind::NonBooleanConditional));
+                };
 
-        self.env_stack.pop();
+                if b {
+                    self.eval_tail_expr(*then)
+                } else if let Some(e) = do_else {
+                    self.eval_tail_expr(*e)
+                } else {
+                    Ok(TailOutcome::Value(Value::Null))
+                }
+            }
 
-        result
+            other => self.eval_expr(ExprNode { expr: other, span: expr.span }).map(TailOutcome::Value),
+        }
     }
 
     fn eval_comparison(&mut self, left: Box<ExprNode>, op: ComparisonOp, right: Box<ExprNode>) -> ExprResult {
@@ -660,6 +810,15 @@ impl Evaluator {
 }
 
 #[derive(Debug, Clone)]
+pub enum TailOutcome {
+    Value(Value),
+    Call {
+        callee: Value,
+        args: Vec<Value>
+    }
+}
+
+#[derive(Debug, Clone)]
 pub enum Value {
     Null,
     Bool(bool),
@@ -755,6 +914,24 @@ impl Value {
         }
     }
 
+    pub fn as_kv_list(&self) -> Option<HashMap<String, Value>> {
+        let Value::Construction(elements) = self else {
+            return None;
+        };
+
+        let mut hash_map: HashMap<String, Value> = HashMap::new();
+
+        for e in elements {
+            let Some((tag, payload)) = e.as_tagged_pair() else {
+                return None;
+            };
+
+            hash_map.insert(tag.into(), payload.clone());
+        };
+
+        Some(hash_map)
+    }
+
     pub fn equals(&self, other: &Self) -> bool {
         match (self, other) {
             (Value::Null, Value::Null) => true,
@@ -783,7 +960,6 @@ pub struct LambdaValue {
     pub params: Vec<Assignable>,
     pub body: Vec<StmtNode>,
     pub bindings: HashSet<String>,
-    pub captures: HashSet<String>,
     pub env: Rc<RefCell<Env>>,
 }
 
@@ -925,7 +1101,8 @@ pub enum EvalErrorKind {
     MalformedEffectPayload,
     InvalidUseOfRest,
     UnknownIntrinsic,
-    MissingEnv
+    MissingEnv,
+    InvalidHandle
 }
 
 impl EvalErrorKind {
@@ -947,7 +1124,8 @@ impl EvalErrorKind {
             EvalErrorKind::MalformedEffectPayload => "MalformedEffectPayload",
             EvalErrorKind::InvalidUseOfRest => "InvalidUseOfRest",
             EvalErrorKind::UnknownIntrinsic => "UnknownIntrinsic",
-            EvalErrorKind::MissingEnv => "MissingEnv"
+            EvalErrorKind::MissingEnv => "MissingEnv",
+            EvalErrorKind::InvalidHandle => "InvalidHandle"
         };
 
         Value::Construction(vec![

@@ -1,0 +1,42 @@
+/*
+    Key Value List Library
+*/
+[loadm "scripts/dbg.mos" "dbg"]
+[loadm "scripts/list.mos" "l"]
+
+new := [_ -> {}]
+
+get := [xs key ->
+    found := [l_find xs [{k v} -> key = k]]
+    if [l_length found] = 2 then [[->
+        {k v} := found
+        v
+    ]] else :null
+]
+
+insert := [xs key value ->
+    loop := [xs acc ->
+        if xs = {} then acc|{{key value}}
+        else [[->
+            {{k v} ..tail} := xs
+            if k = key then [loop tail acc]
+            else [loop tail acc|{{k v}}]
+        ]]
+    ]
+    [loop xs {}]
+]
+
+pipe := [steps ->
+    loop := [steps r ->
+        if steps = {} then r
+        else [[->
+            {step ..rest} := steps
+            [loop rest [step r]]
+        ]]
+    ]
+    [loop steps :null]
+]
+
+filter := [xs p ->
+    [l_foldl xs [acc x -> if [p x] then acc|x else acc] {}]
+]

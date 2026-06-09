@@ -1,0 +1,12 @@
+[loadm "scripts/dbg.mos" "dbg"]
+[loadm "scripts/io.mos" "io"]
+
+ctl := [code -> "\x1b[" + code]
+
+home := [-> [io_print [ctl "H"]]]
+clear := [-> [io_print [ctl "2J"]]]
+move_cursor := [x y -> [io_print [ctl (y + ";" + x + "H")]]]
+
+[clear]
+[move_cursor "10" "10"]
+[io_print "TESTTESTTEST"]

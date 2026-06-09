@@ -5,13 +5,13 @@
 [loadm "scripts/dbg.mos" "dbg"]
 
 /**
- *  Left-Associative fold over xs using lambda f starting from i
+ *  Left-Associative fold over xs using lambda f starting from acc
  */
-foldl := [xs f i ->
-    if xs = {} then i
+foldl := [xs f acc ->
+    if xs = {} then acc
     else [[-> 
         {head ..tail} := xs
-        [foldl tail f [f i head]]
+        [foldl tail f [f acc head]]
     ]]
 ]
 
@@ -103,4 +103,29 @@ intersperse_n := [xs x n ->
         ]]
     ]
     [loop xs 0 {}]
+]
+
+range := [start end ->
+    loop := [i acc -> 
+        if i > end then acc else [loop i + 1 acc|i]
+    ]
+    [loop start {}]
+]
+
+find := [xs p ->
+    loop := [xs ->
+        if xs = {} then :null
+        else [[->
+            {head ..tail} := xs
+            if [p head] then head else [loop tail]
+        ]]
+    ]
+    [loop xs]
+]
+
+repeat := [n x ->
+    loop := [i acc ->
+        if i = 0 then acc
+        else [loop i - 1 acc|n]     
+    ]
 ]

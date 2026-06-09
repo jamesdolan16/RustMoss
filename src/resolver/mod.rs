@@ -145,7 +145,6 @@ impl Resolver {
     fn resolve_lambda(
         &mut self,
         params: &mut Vec<Assignable>, 
-        captures: &mut HashSet<String>,
         bindings: &mut HashSet<String>,
         body: &mut Vec<StmtNode>
     ) -> Result<(), ResolveError> {
@@ -162,7 +161,6 @@ impl Resolver {
         }
 
         let scope = self.scope_stack.pop().unwrap();
-        *captures = scope.captures;
         *bindings = scope.bindings;
 
         Ok(())
@@ -224,8 +222,8 @@ impl Resolver {
                 Ok(())
             }
 
-            Expr::Lambda { params, captures, bindings, body } => {
-                self.resolve_lambda(params, captures, bindings, body)
+            Expr::Lambda { params, bindings, body } => {
+                self.resolve_lambda(params, bindings, body)
             }
 
             Expr::ReducerStage { init, body } => {
