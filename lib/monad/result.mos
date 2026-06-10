@@ -1,0 +1,37 @@
+exports := {"ok" "err" "map" "bind"}
+
+/**
+ * T -> Result<T>
+ */
+ok := [value -> {:result
+    {
+        {:variant :ok}
+        {:value value}
+    }
+}]
+
+/**
+ * E -> Result<E>
+ */
+err := [error -> {:result
+    {
+        {:variant :error}
+        {:error error}
+    }
+}]
+
+/**
+ * Result<T,E> -> (T -> U) -> Result<U,E>
+ */
+map := [{:result {{:variant var} ..rest}} f ->
+    if var = :error then [[{:error error} -> error] rest]
+    else [[{{:value value}} -> [ok [f value]]] rest]
+]
+
+/**
+ * Result<T,E> -> (T -> Result<U,E>) -> Result<U,E>
+ */
+bind := [{:result {{:variant var} ..rest}} f ->
+    if var = :error then [[{:error error} -> error] rest]
+    else [[{{:value value}} -> [f value]] rest]
+]

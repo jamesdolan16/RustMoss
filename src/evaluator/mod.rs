@@ -1,33 +1,59 @@
-use std::{cell::RefCell, collections::{HashMap, HashSet}, fs::{self, File, OpenOptions}, io::{self, Read, Write}, rc::Rc, time::{SystemTime, UNIX_EPOCH}};
+use std::{cell::RefCell, collections::{HashMap, HashSet}, fs::{self, File, OpenOptions}, io::{self, Read, Write}, path::{Path, PathBuf}, rc::Rc, time::{SystemTime, UNIX_EPOCH}};
 
 use rand::Rng;
 
-use crate::{lexer::{SourceFile, token::Span}, moss::run_program, parser::{ArithmeticOp, Assignable, ComparisonOp, Expr, ExprNode, Pattern, Program, Stmt, StmtNode, TermOp, UnaryOp}};
+use crate::{lexer::{SourceFile, token::Span}, moss::{RunOutput, run_program}, parser::{ArithmeticOp, Assignable, ComparisonOp, Expr, ExprNode, Pattern, Program, Stmt, StmtNode, TermOp, UnaryOp}};
 use crate::intrinsics;
 
 pub struct Evaluator {
     env_stack: Vec<Rc<RefCell<Env>>>,
     _call_stack: Vec<String>,
     intrinsics: HashMap<String, IntrinsicFn>,
-    file_handles: Vec<File>
+    file_handles: Vec<File>,
+    repl_mode: bool,
+    annotations: HashMap<String, String>,
+    current_dir: PathBuf
 }
 
 impl Evaluator {
-    pub fn new() -> Self {
+    pub fn new(repl_mode: bool, current_dir: PathBuf) -> Self {
         Self {
             env_stack: Vec::new(),
             _call_stack: Vec::new(),
             intrinsics: HashMap::new(),
-            file_handles: Vec::new()
+            file_handles: Vec::new(),
+            repl_mode,
+            annotations: HashMap::new(),
+            current_dir
         }
+    }
+
+    pub fn fetch_annotation(&self, id: String) -> String {
+        return self.annotations.get(&id).unwrap_or(&String::from("")).clone()
     }
 
     pub fn export_env(&mut self) -> Result<Rc<RefCell<Env>>, EvalError> {
         self.env_stack.first().cloned().ok_or(EvalError::global(EvalErrorKind::MissingEnv)) 
     }
+    
+    pub fn export_annotations(&self) -> HashMap<String, String> {
+        self.annotations.clone()
+    }
+
+    fn resolve_path(&self, path: &str) -> PathBuf {
+        let p = Path::new(path);
+
+        if p.is_absolute() {
+            p.to_path_buf()
+        } else {
+            self.current_dir.join(p)
+        }
+    }
 
     pub fn load_module(&mut self, path: String, namespace: String) -> Result<(), EvalError> {
-        let Ok(contents) = fs::read_to_string(path.clone()) else {
+        let resolved_path = self.resolve_path(&path);
+
+        let Ok(contents) = fs::read_to_string(resolved_path) else {
             return Err(EvalError::global(EvalErrorKind::FailedToOpenFile));
         };
 
@@ -36,23 +62,35 @@ impl Evaluator {
             contents: contents
         };
 
-        let (env_option, mut errors) = run_program(&source);
-
+        let RunOutput {env: env_option, annotations, mut errors} = run_program(&source);
         match env_option {
             Some(env) => {
                 let mod_env = env.borrow();
 
-                for (id, binding) in mod_env.values.iter() {
-                    if let Binding::Initialised(v) = binding {
-                        let ns_id = format!("{}_{}", namespace, id);
-                        self.get_current_env().borrow_mut().values.insert(ns_id, Binding::Initialised(v.clone()));
+                let Some(Binding::Initialised(Value::Construction(exports))) = mod_env.values.get("exports") else {
+                    errors.push(format!("Failed to load module from {}, couldnt find construction 'exports'", source.path));
+                    return Err(EvalError::global(EvalErrorKind::FailedToLoadModule(errors)))
+                };
+
+                for export in exports {
+                    if let Value::String(fn_id) = export {
+                        let Some(Binding::Initialised(value)) = mod_env.values.get(fn_id) else {
+                            errors.push(format!("Failed to load module from {}, couldnt find export {}", source.path, fn_id));
+                            return Err(EvalError::global(EvalErrorKind::FailedToLoadModule(errors)))
+                        };
+                        let ns_id = format!("{}_{}", namespace, fn_id);
+                        self.get_current_env()
+                            .borrow_mut()
+                            .values
+                            .insert(ns_id.clone(), Binding::Initialised(value.clone()));
+                        self.annotations.insert(ns_id.clone(), annotations.get(fn_id).unwrap_or(&String::from("")).clone());
                     }
                 }
                 Ok(())
             },
             None => {
                 errors.push(format!("Failed to load module from {}", source.path));
-                Err(EvalError::global(EvalErrorKind::FailedToLoadModule(()/*errors*/)))
+                Err(EvalError::global(EvalErrorKind::FailedToLoadModule(errors)))
             }
         }
     }
@@ -61,6 +99,7 @@ impl Evaluator {
         self.intrinsics.insert("try".into(), intrinsics::i_try);
         self.intrinsics.insert("chars".into(), intrinsics::i_chars);
         self.intrinsics.insert("loadm".into(), intrinsics::i_loadm);
+        self.intrinsics.insert("annotate".into(), intrinsics::i_annotate);
 
         let env = self.get_current_env();
         let mut env = env.borrow_mut();
@@ -77,17 +116,31 @@ impl Evaluator {
         self.env_stack.last().unwrap().clone()
     }
 
+    pub fn setup(&mut self, bindings: HashSet<String>) {
+        if self.env_stack.is_empty() {
+            self.env_stack
+                .push(Rc::new(RefCell::new(Env::new(bindings, None))));
+
+            self.install_intrinsics();
+        } else {
+            let env = self.get_current_env();
+            let mut env = env.borrow_mut();
+
+            for name in bindings {
+                env.values
+                    .entry(name)
+                    .or_insert(Binding::Uninitialised);
+            }
+        }
+    }
+
     pub fn eval(&mut self, program: Program) -> Result<(), Vec<EvalError>> {
         let mut errors = Vec::new();
 
-        self.env_stack.push(Rc::new(RefCell::new(Env::new(program.bindings, None))));
-
-        self.install_intrinsics();
+        self.setup(program.bindings);
 
         for stmt in program.body {
-            let result = self.eval_stmt(stmt);
-
-            if let Err(e) = result {
+            if let Err(e) = self.eval_stmt(stmt) {
                 errors.push(e);
             }
         }
@@ -101,9 +154,12 @@ impl Evaluator {
 
     fn eval_stmt(&mut self, node: StmtNode) -> StmtResult {
         match node.stmt {
-            Stmt::BindStmt { assignable, expr, .. } => self.eval_bind(assignable, expr),
+            Stmt::BindStmt { assignable, expr, annotation } => self.eval_bind(assignable, expr, annotation),
             Stmt::ExprStmt { expr } => {
-                self.eval_expr(expr)?;
+                let result = self.eval_expr(expr)?;
+                if self.repl_mode {
+                    print!("{}\n", result.to_debug_string())
+                }
                 Ok(())
             }
         }
@@ -111,8 +167,8 @@ impl Evaluator {
 
     fn eval_stmt_value(&mut self, node: StmtNode) -> ExprResult {
         match node.stmt {
-            Stmt::BindStmt { assignable, expr, .. } => {
-                self.eval_bind(assignable, expr)?;
+            Stmt::BindStmt { assignable, expr, annotation } => {
+                self.eval_bind(assignable, expr, annotation)?;
                 Ok(Value::Null)
             }
 
@@ -120,7 +176,7 @@ impl Evaluator {
         }
     }
 
-    fn bind(&mut self, id_node: ExprNode, value: Value) -> StmtResult {
+    fn bind(&mut self, id_node: ExprNode, value: Value, annotation: Option<ExprNode>) -> StmtResult {
         let id = self.extract_identifier(id_node)?;
 
         let env_ref = self.get_current_env();
@@ -129,13 +185,29 @@ impl Evaluator {
         match env.values.get_mut(&id) {
             Some(Binding::Uninitialised) => {
                 *env.values.get_mut(&id).unwrap() = Binding::Initialised(value);
+                if let Some(ExprNode {expr: Expr::Annotation(a), ..}) = annotation {
+                    self.annotations.insert(id, a);
+                }
                 Ok(())
             }
 
-            Some(Binding::Initialised(_)) => Err(EvalError::global(EvalErrorKind::Rebind)),
+            Some(Binding::Initialised(_)) => {
+                if self.repl_mode {
+                    *env.values.get_mut(&id).unwrap() = Binding::Initialised(value);
+                    if let Some(ExprNode {expr: Expr::Annotation(a), ..}) = annotation {
+                        self.annotations.insert(id, a);
+                    }
+                    Ok(())
+                } else {
+                    Err(EvalError::global(EvalErrorKind::Rebind))
+                }
+            },
 
             None => {
-                env.values.insert(id, Binding::Initialised(value));
+                env.values.insert(id.clone(), Binding::Initialised(value));
+                if let Some(ExprNode {expr: Expr::Annotation(a), ..}) = annotation {
+                    self.annotations.insert(id, a);
+                }
                 Ok(())
             }
         }
@@ -149,14 +221,16 @@ impl Evaluator {
         Ok(id.to_string())
     }
 
-    fn eval_bind(&mut self, assignable: Assignable, expr_node: ExprNode) -> StmtResult {
+    fn eval_bind(&mut self, assignable: Assignable, expr_node: ExprNode, annotation: Option<ExprNode>) -> StmtResult {
         let value = self.eval_expr(expr_node)?;
-        self.bind_assignable(assignable, value)
+        self.bind_assignable(assignable, value, annotation)
     }
 
-    fn bind_assignable(&mut self, assignable: Assignable, value: Value) -> StmtResult {
+    fn bind_assignable(&mut self, assignable: Assignable, value: Value, annotation: Option<ExprNode>) -> StmtResult {
         match assignable {
-            Assignable::Identifier(id_node) => self.bind(id_node, value),
+            Assignable::Identifier(id_node) => {
+                self.bind(id_node, value, annotation)
+            },
             Assignable::Pattern(ExprNode { expr: Expr::Pattern(p), .. }) => {
                 self.bind_pattern(p, value)
             }
@@ -165,7 +239,7 @@ impl Evaluator {
     }
 
     fn bind_pattern(&mut self, pattern: Pattern, value: Value) -> StmtResult {
-        let available = match value {
+        let available = match value.clone() {
             Value::Construction(c) => c,
             other => vec![other],
         };
@@ -185,15 +259,15 @@ impl Evaluator {
 
         if available.len() < required {
             return Err(EvalError::global(EvalErrorKind::PatternMismatch { 
-                expected: format!("Value of length {}", required), 
-                found: format!("Value of length {}", available.len()) 
+                expected: format!("{pattern}"), 
+                found: format!("{:?}", value) 
             }));
         }
 
         if !has_rest && available.len() != required {
             return Err(EvalError::global(EvalErrorKind::PatternMismatch {
-                expected: format!("Value of length {}", required), 
-                found: format!("Value of length {}", available.len()) 
+                expected: format!("{pattern}"), 
+                found: format!("{:?}", value) 
             }));
         }
 
@@ -263,17 +337,17 @@ impl Evaluator {
                 match value {
                     Value::Symbol(rhs) if s == rhs => Ok(()),
                     found => Err(EvalError::global(EvalErrorKind::PatternMismatch { 
-                        expected: "Value of type symbol".into(), 
+                        expected: format!(":{s}"), 
                         found: found.to_debug_string() 
                     }))
                 }
             },
             Expr::Pattern(p) => self.bind_pattern(p, value),
-            Expr::Identifier(_) => self.bind(element, value),
+            Expr::Identifier(_) => self.bind(element, value, None),
             Expr::Wildcard => Ok(()),
             Expr::Rest { identifier } => {
                 if is_last {
-                    return self.bind(*identifier, rest.clone());
+                    return self.bind(*identifier, rest.clone(), None);
                 } else {
                     return Err(EvalError::global(EvalErrorKind::InvalidUseOfRest));
                 }
@@ -315,11 +389,11 @@ impl Evaluator {
             Expr::Rest { .. } => Err(EvalError::global(EvalErrorKind::InvalidUseOfRest))
         };
 
-        let result = result.map_err(|e: EvalError| e.with_span_if_missing(span))?;
+        let mut result = result.map_err(|e: EvalError| e.with_span_if_missing(span))?;
 
         if let Some((tag, payload)) = result.as_tagged_pair() {
             if tag == "effect" {
-                return self.handle_effect_payload(payload).map_err(|e| e.with_span_if_missing(span));
+                result = self.handle_effect_payload(payload).map_err(|e| e.with_span_if_missing(span))?;
             }
         }
 
@@ -402,7 +476,7 @@ impl Evaluator {
                     options.create(true);
                 }
 
-                let Ok(handle) = options.open(path) else {
+                let Ok(handle) = options.open(self.resolve_path(path)) else {
                     return Err(EvalError::global(EvalErrorKind::FailedToOpenFile));
                 };
 
@@ -450,7 +524,38 @@ impl Evaluator {
                 let mut buf = String::new();
                 let _ = handle.read_to_string(&mut buf);
                 return Ok(Value::String(buf));
-            }
+            },
+            Some(Value::String(kind)) if kind == "fwrite" => {
+                let Some(rt_handle) = options.get("handle") else {
+                    return Err(EvalError::global(EvalErrorKind::MalformedEffectPayload));
+                };
+                
+                let Some(("file_handle", body)) = rt_handle.as_tagged_pair() else {
+                    return Err(EvalError::global(EvalErrorKind::MalformedEffectPayload));
+                };
+
+                let Some(fields) = body.as_kv_list() else {
+                    return Err(EvalError::global(EvalErrorKind::MalformedEffectPayload));
+                };
+
+                let Some(Value::Int(handle_id)) = fields.get("id") else {
+                    return Err(EvalError::global(EvalErrorKind::MalformedEffectPayload));
+                };
+
+                let Some(handle) = self.file_handles.get_mut(*handle_id as usize) else {
+                    return Err(EvalError::global(EvalErrorKind::InvalidHandle))
+                };
+
+                let Some(Value::String(payload)) = options.get("payload") else {
+                    return Err(EvalError::global(EvalErrorKind::MalformedEffectPayload));
+                };
+
+                let Ok(bytes_writen) = handle.write(payload.as_bytes()) else {
+                    return Err(EvalError::global(EvalErrorKind::FileWriteError));
+                };
+
+                return Ok(Value::Int(bytes_writen as i64));
+            },
             None => { return Err(EvalError::global(EvalErrorKind::MalformedEffectPayload)); },
             _ => todo!()
         };
@@ -512,7 +617,7 @@ impl Evaluator {
             } = lambda.clone();
 
             if params.len() != args.len() {
-                return Err(EvalError::global(EvalErrorKind::ArityMismatch));
+                return Err(EvalError::global(EvalErrorKind::ArityMismatch { expected: params.len(), found: args.len() }));
             }
 
             let call_env = Rc::new(RefCell::new(Env::new(bindings, Some(env))));
@@ -520,7 +625,7 @@ impl Evaluator {
 
             let outcome: Result<TailOutcome, EvalError> = (|| {
                 for (param, value) in params.into_iter().zip(args.into_iter()) {
-                    self.bind_assignable(param, value)?;
+                    self.bind_assignable(param, value, None)?;
                 }
 
                 let mut body = body.clone();
@@ -612,32 +717,32 @@ impl Evaluator {
         let result = match op {
             ComparisonOp::Equal => left_val.equals(&right_val),
 
-            ComparisonOp::Greater => match (left_val, right_val) {
+            ComparisonOp::Greater => match (&left_val, &right_val) {
                 (Value::Int(l), Value::Int(r)) => l > r,
                 (Value::Float(l), Value::Float(r)) => l > r,
                 (Value::String(l), Value::String(r)) => l > r,
-                _ => return Err(EvalError::global(EvalErrorKind::IncompatibleOperands)),
+                _ => return Err(Self::incompatible(&op.to_string(), &left_val, Some(&right_val))),
             },
 
-            ComparisonOp::Less => match (left_val, right_val) {
+            ComparisonOp::Less => match (&left_val, &right_val) {
                 (Value::Int(l), Value::Int(r)) => l < r,
                 (Value::Float(l), Value::Float(r)) => l < r,
                 (Value::String(l), Value::String(r)) => l < r,
-                _ => return Err(EvalError::global(EvalErrorKind::IncompatibleOperands)),
+                _ => return Err(Self::incompatible(&op.to_string(), &left_val, Some(&right_val))),
             },
 
-            ComparisonOp::GreaterEq => match (left_val, right_val) {
+            ComparisonOp::GreaterEq => match (&left_val, &right_val) {
                 (Value::Int(l), Value::Int(r)) => l >= r,
                 (Value::Float(l), Value::Float(r)) => l >= r,
                 (Value::String(l), Value::String(r)) => l >= r,
-                _ => return Err(EvalError::global(EvalErrorKind::IncompatibleOperands)),
+                _ => return Err(Self::incompatible(&op.to_string(), &left_val, Some(&right_val))),
             },
 
-            ComparisonOp::LessEq => match (left_val, right_val) {
+            ComparisonOp::LessEq => match (&left_val, &right_val) {
                 (Value::Int(l), Value::Int(r)) => l <= r,
                 (Value::Float(l), Value::Float(r)) => l <= r,
                 (Value::String(l), Value::String(r)) => l <= r,
-                _ => return Err(EvalError::global(EvalErrorKind::IncompatibleOperands)),
+                _ => return Err(Self::incompatible(&op.to_string(), &left_val, Some(&right_val))),
             },
         };
 
@@ -693,14 +798,14 @@ impl Evaluator {
             UnaryOp::Not => {
                 return match right_val {
                     Value::Bool(b) => Ok(Value::Bool(!b)),
-                    _ => Err(EvalError::global(EvalErrorKind::IncompatibleOperands))
+                    _ => Err(Self::incompatible(&op.to_string(), &right_val, None))
                 }
             },
             UnaryOp::Negate => {
                 return match right_val {
                     Value::Int(i) => Ok(Value::Int(-i)),
                     Value::Float(f) => Ok(Value::Float(-f)),
-                    _ => Err(EvalError::global(EvalErrorKind::IncompatibleOperands))
+                    _ => Err(Self::incompatible(&op.to_string(), &right_val, None))
                 }
             },
             UnaryOp::Rest => {
@@ -713,7 +818,7 @@ impl Evaluator {
         let left_val = self.eval_expr(*left)?;
         let right_val = self.eval_expr(*right)?;
         
-        match (left_val, right_val) {
+        match (&left_val, &right_val) {
             (Value::Int(lval), Value::Int(rval)) => match op {
                 ArithmeticOp::Add => Ok(Value::Int(lval + rval)),
                 ArithmeticOp::Sub => Ok(Value::Int(lval - rval))
@@ -723,21 +828,21 @@ impl Evaluator {
                 ArithmeticOp::Sub => Ok(Value::Float(lval - rval))
             },
             (Value::String(lval), Value::String(rval)) => match op {
-                ArithmeticOp::Add => Ok(Value::String(lval + &rval)),
-                _ => Err(EvalError::global(EvalErrorKind::IncompatibleOperands))
+                ArithmeticOp::Add => Ok(Value::String(lval.to_owned() + rval)),
+                _ => Err(Self::incompatible(&op.to_string(), &left_val, Some(&right_val)))
             },
-            _ => Err(EvalError::global(EvalErrorKind::IncompatibleOperands))
+            _ => Err(Self::incompatible(&op.to_string(), &left_val, Some(&right_val)))
         }
     }
 
     fn eval_term(&mut self, left: Box<ExprNode>, op: TermOp, right: Box<ExprNode>) -> ExprResult {
         let left_val = self.eval_expr(*left)?;
-        let right_expr = self.eval_expr(*right)?;
+        let right_val = self.eval_expr(*right)?;
         
         match left_val {
             Value::Int(lval) => {
-                let Value::Int(rval) = right_expr else {
-                    return Err(EvalError::global(EvalErrorKind::IncompatibleOperands));
+                let Value::Int(rval) = right_val else {
+                    return Err(Self::incompatible(&op.to_string(), &left_val, Some(&right_val)));
                 };
 
                 match op {
@@ -747,8 +852,8 @@ impl Evaluator {
                 
             },
             Value::Float(lval) => {
-                let Value::Float(rval) = right_expr else {
-                    return Err(EvalError::global(EvalErrorKind::IncompatibleOperands));
+                let Value::Float(rval) = right_val else {
+                    return Err(Self::incompatible(&op.to_string(), &left_val, Some(&right_val)));
                 };
 
                 match op {
@@ -756,8 +861,19 @@ impl Evaluator {
                     TermOp::Mul => Ok(Value::Float(lval * rval))
                 }
             },
-            _ => Err(EvalError::global(EvalErrorKind::IncompatibleOperands))
+            _ => Err(Self::incompatible(&op.to_string(), &left_val, None))
         }
+    }
+
+    fn incompatible(op: &str, left: &Value, right: Option<&Value>) -> EvalError {
+        EvalError::global(EvalErrorKind::IncompatibleOperands {
+            op: op.into(),
+            left: left.to_debug_string(),
+            right: match right {
+                Some(r) => Some(r.to_debug_string()),
+                _ => None
+            }
+        })
     }
 
     fn lookup_in_env(env: Rc<RefCell<Env>>, id: String) -> ExprResult {
@@ -1086,7 +1202,7 @@ pub enum EvalErrorKind {
         expected: String,
         found: String,
     },
-    FailedToLoadModule(()/*Vec<String>*/),
+    FailedToLoadModule(Vec<String>),
     FailedToOpenFile,
     InvalidPattern,
     InvalidIdentifier,
@@ -1094,15 +1210,24 @@ pub enum EvalErrorKind {
     Rebind,
     UnboundIdentifier(String),
     UninitialisedBinding(String),
-    IncompatibleOperands,
+    IncompatibleOperands {
+        op: String,
+        left: String,
+        right: Option<String>
+    },
     NonBooleanConditional,
     CallUncallable,
-    ArityMismatch,
+    ArityMismatch {
+        expected: usize,
+        found: usize
+    },
     MalformedEffectPayload,
     InvalidUseOfRest,
     UnknownIntrinsic,
     MissingEnv,
-    InvalidHandle
+    InvalidHandle,
+    FileWriteError,
+    InvalidArguments
 }
 
 impl EvalErrorKind {
@@ -1117,15 +1242,17 @@ impl EvalErrorKind {
             EvalErrorKind::Rebind => "Rebind",
             EvalErrorKind::UnboundIdentifier(_) => "UnboundIdentifier",
             EvalErrorKind::UninitialisedBinding(_) => "UninitialisedBinding",
-            EvalErrorKind::IncompatibleOperands => "IncompatibleOperands",
+            EvalErrorKind::IncompatibleOperands { .. } => "IncompatibleOperands",
             EvalErrorKind::NonBooleanConditional => "NonBooleanConditional",
             EvalErrorKind::CallUncallable => "CallUncallable",
-            EvalErrorKind::ArityMismatch => "ArityMismatch",
+            EvalErrorKind::ArityMismatch { .. } => "ArityMismatch",
             EvalErrorKind::MalformedEffectPayload => "MalformedEffectPayload",
             EvalErrorKind::InvalidUseOfRest => "InvalidUseOfRest",
             EvalErrorKind::UnknownIntrinsic => "UnknownIntrinsic",
             EvalErrorKind::MissingEnv => "MissingEnv",
-            EvalErrorKind::InvalidHandle => "InvalidHandle"
+            EvalErrorKind::InvalidHandle => "InvalidHandle",
+            EvalErrorKind::FileWriteError => "FileWriteError",
+            EvalErrorKind::InvalidArguments => "InvalidArguments",
         };
 
         Value::Construction(vec![

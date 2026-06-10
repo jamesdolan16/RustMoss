@@ -1,6 +1,7 @@
 /*
     Logic Library
 */
+exports := {"and" "or" "add" "null_coalesce"}
 
 and := [x y ->
     if [x] then
@@ -14,4 +15,10 @@ or := [x y ->
     else
         if [y] then true
         else false
+]
+
+add := [x y -> x + y]
+
+null_coalesce := [value fallback ->
+    if value = :null then fallback else value
 ]

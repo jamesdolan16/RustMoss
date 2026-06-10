@@ -1,3 +1,5 @@
+exports := {"out" "time" "log"}
+
 out := [message -> {:effect
     {
         {:kind "print"}

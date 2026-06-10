@@ -1,6 +1,8 @@
 [loadm "scripts/dbg.mos" "dbg"]
 
-fopen := [path mode -> {:effect
+exports := {"open" "read" "write"}
+
+open := [path mode -> {:effect
     {
         {:kind "fopen"}
         {:path path}
@@ -8,9 +10,17 @@ fopen := [path mode -> {:effect
     }
 }]
 
-fread := [handle -> {:effect
+read := [handle -> {:effect
     {
         {:kind "fread"}
         {:handle handle}
+    }
+}]
+
+write := [handle payload -> {:effect
+    {
+        {:kind "fwrite"}
+        {:handle handle}
+        {:payload payload}
     }
 }]

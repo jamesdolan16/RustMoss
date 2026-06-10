@@ -3,6 +3,8 @@
 [loadm "scripts/dbg.mos" "dbg"]
 [loadm "scripts/kvlist.mos" "kv"]
 [loadm "scripts/list.mos" "l"]
+[loadm "scripts/string.mos" "s"]
+[loadm "scripts/logic.mos" "lg"]
 
 menu := [state ->
     opts := [kv_pipe {
@@ -10,17 +12,18 @@ menu := [state ->
         [opts -> [kv_insert opts "a" {"Define an entity type" define}]]
         [opts -> [kv_insert opts "b" {"List entity types" list}]]
         [opts -> [kv_insert opts "c" {"Input entities" input}]]
-        [opts -> [kv_insert opts "d" {"Save and quit" close}]]
+        [opts -> [kv_insert opts "d" {"Open DB" open}]]
+        [opts -> [kv_insert opts "q" {"Save and quit" close}]]
     }]
     [io_println "\nPlease select from the following options:\n"]
     [io_print [l_foldl opts [acc {key {opt _}} -> acc + key + ") " + opt + "\n"] ""]]
 
-    prompt := [->
+    mprompt := [->
         [io_print ">"]
         opt := [kv_get opts [io_readln]]
         if opt = :null then [[->
             [io_println "Invalid selection"]
-            [prompt]
+            [mprompt]
         ]] else [[->
             {_ fn} := opt
             [io_print "\n"]
@@ -28,32 +31,21 @@ menu := [state ->
         ]]
     ]
     
-    newstate := [prompt]
+    newstate := [mprompt]
     /*[dbg_log newstate]*/
     [menu newstate]
 ]
 
 define := [state ->
-    [io_print "Enter the name of this entity type, or <return> to cancel: "]
-    type := [io_readln]
-    if !(type = "") then [[->
+    [io_cprompt "Enter the name of this entity type, or <return> to cancel: " [type ->
         attr_prompt := [attrs ->
-            [io_print "Enter a attribute, or <return> to stop: "]
-            attr := [io_readln]
-            if !(attr = "") then [[->
-                [attr_prompt attrs|attr]
-            ]] else attrs
+            [io_cprompt "Enter a attribute, or <return> to stop: " [attr -> [attr_prompt attrs|attr]] [-> attrs]]
         ]
-        existing := [kv_get state "types"]
-        if existing = :null then [kv_pipe {
-            [-> [kv_insert state "types" {{type [attr_prompt {}]}}]]
-            [-> [kv_insert state "entities" {type {}}]]
+        [kv_pipe {
+            [_ -> [kv_update state "types" [old -> old|{{type [attr_prompt {}]}}]]]
+            [s -> [kv_update s "entities" [old -> [kv_insert old type {}]]]]
         }]
-        else [kv_pipe {
-            [-> [kv_insert state "types" existing|{{type [attr_prompt {}]}}]]
-            [-> [kv_insert state "entities" {type {}}]]
-        }]
-    ]]
+    ] [-> state]]
 ]
 
 list := [state ->
@@ -68,27 +60,56 @@ list := [state ->
 ]
 
 input := [state ->
-    [io_println "Enter the name of the entity you would like to input, or <return> to cancel: "]
-    typename := [io_readln]
-    if !(typename = "") then [[->
-        types := [kv_get state "types"]
-        if !(types = :null) then [[->
-            typefields := [kv_get types typename]
-            if !(typefields = :null) then [[->
-                entities := [l_foldl typefields [acc head ->
-                    [io_print "Enter " + head + ": "]
-                    [kv_insert acc head [io_readln]]  
-                ] [kv_new {}]]
-                entities := [kv_get state "entities"]
-                this := [kv_get entities typename]
-                [kv_insert state "entities" [kv_insert entities typename this|entities]]
-            ]]
+    [io_cprompt "Enter the name of the entity you would like to input, or <return> to cancel: " [typename ->
+        typefields := [kv_get_in state {"types" typename}]
+        if !(typefields = :null) then [[->
+            entries := [l_foldl typefields [acc head ->
+                [io_print "Enter " + head + ": "]
+                [kv_insert acc head [io_readln]]  
+            ] [kv_new {}]]
+            [kv_update_in state {"entities" typename} [old -> old|{entries}]]
+        ]] else [[->
+            [io_println "No attributes set up..."]
+            state
         ]]
+    ] [-> state]]
+]
+
+open := [state ->
+    /*typefields := [io_prompt "Enter filename to open: " [filename ->
+        fh := [f_open filename "rw"]
+        contents := [r_read fh]
+
     ]]
+    if !(typefields = :null) then [[->
+    
+    ]] else */
+]
+
+open_file := [->
+    loop := [->
+        fh := [io_prompt "Enter filepath to open: " [filepath -> [f_open filepath "+rw"]]]
+        if fh = :null then [loop] else fh
+    ][loop]
 ]
 
 close := [state ->
-    [io_println "close"]
+    [save state]
+]
+
+save := [state ->
+    fh := [lg_null_coalesce [kv_get state "file_handle"] [open_file]]
+    buffer :=
+        [l_foldl [kv_get state "types"] [acc {type fields} -> 
+                acc + type + "\t" + [s_join fields "\t"] + "\n" + 
+                    [l_foldl [kv_get_in state {"entities" type}] [acc head ->
+                            acc + [s_join [kv_values head] "\t"] + "\n"
+                        ]
+                    ""] + "\n%%\n"
+            ]
+        ""]
+    [f_write fh buffer]
+    [kv_insert state "file_handle" fh]
 ]
 
 [io_println "~~ Welcome to DataInput ~~"]
@@ -96,4 +117,5 @@ close := [state ->
     kv_new
     [xs -> [kv_insert xs "types" {}]]
     [xs -> [kv_insert xs "entities" {}]]
+    [xs -> [kv_insert xs "file_handle" :null]]
 }]]

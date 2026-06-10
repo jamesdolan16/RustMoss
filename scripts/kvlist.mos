@@ -4,6 +4,8 @@
 [loadm "scripts/dbg.mos" "dbg"]
 [loadm "scripts/list.mos" "l"]
 
+exports := {"new" "get" "get_in" "insert" "update" "update_in" "pipe" "filter" "keys" "values"}
+
 new := [_ -> {}]
 
 get := [xs key ->
@@ -12,6 +14,12 @@ get := [xs key ->
         {k v} := found
         v
     ]] else :null
+]
+
+get_in := [xs path ->
+    {p ..rest} := path
+    if rest = {} then [get xs p]
+    else [get_in [get xs p] rest]
 ]
 
 insert := [xs key value ->
@@ -24,6 +32,21 @@ insert := [xs key value ->
         ]]
     ]
     [loop xs {}]
+]
+
+update := [xs key f ->
+    [insert xs key [f [get xs key]]]
+]
+
+update_in := [xs path f ->
+    if path = {} then [f xs]
+    else [[->
+        {key ..rest} := path
+        [update xs key [child ->
+            base := if child = :null then [new {}] else child
+            [update_in base rest f]
+        ]]
+    ]]
 ]
 
 pipe := [steps ->
@@ -40,3 +63,7 @@ pipe := [steps ->
 filter := [xs p ->
     [l_foldl xs [acc x -> if [p x] then acc|x else acc] {}]
 ]
+
+keys := [xs -> [l_map xs [{k v} -> k]]]
+
+values := [xs -> [dbg_log xs][l_map xs [{k v} -> v]]]

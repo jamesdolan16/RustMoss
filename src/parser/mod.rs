@@ -22,7 +22,7 @@ impl<'a> Parser<'a> {
     }
 
     fn peek_kind(&self) -> Option<TokenKind<'a>> {
-        self.peek().map(|t| t.kind)
+        self.peek().map(|t| t.kind.clone())
     }
 
     fn bump(&mut self) -> Option<Token<'a>> {
@@ -111,14 +111,14 @@ impl<'a> Parser<'a> {
         let mut i = self.index;
         
         if matches!(
-            self.tokens.get(i).map(|t| t.kind),
+            self.tokens.get(i).map(|t| t.kind.clone()),
             Some(TokenKind::DocBlock(_))
         ) {
             i += 1;
         }
         
 
-        i = match self.tokens.get(i).map(|t| t.kind) {
+        i = match self.tokens.get(i).map(|t| t.kind.clone()) {
             Some(TokenKind::LBrace) => {
                 let Some(next) = self.skip_pattern_at(i) else {
                     return false;
@@ -131,13 +131,13 @@ impl<'a> Parser<'a> {
         };
         
         matches!(
-            self.tokens.get(i).map(|t| t.kind),
+            self.tokens.get(i).map(|t| t.kind.clone()),
             Some(TokenKind::Assignment)
         )
     }
 
     fn skip_pattern_at(&self, mut i: usize) -> Option<usize> {
-        if self.tokens.get(i).map(|t| t.kind) != Some(TokenKind::LBrace) {
+        if self.tokens.get(i).map(|t| t.kind.clone()) != Some(TokenKind::LBrace) {
             return None;
         }
 
@@ -839,6 +839,21 @@ pub struct Pattern {
     pub elements: Vec<ExprNode>
 }
 
+impl std::fmt::Display for Pattern {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let parts = self.elements
+            .iter()
+            .filter_map(|element| match &element.expr {
+                Expr::Identifier(i) => Some(i.as_str()),
+                _ => None
+            })
+            .collect::<Vec<_>>()
+            .join(" ");
+
+        write!(f, "{{{parts}}}")
+    }
+}
+
 #[derive(Debug, PartialEq, Eq, Clone)]
 pub struct ExprNode {
     pub expr: Expr,
@@ -917,6 +932,18 @@ pub enum UnaryOp {
     Rest
 }
 
+impl std::fmt::Display for UnaryOp {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let s = match self {
+            UnaryOp::Inspect => "?",
+            UnaryOp::Negate => "-",
+            UnaryOp::Not => "!",
+            UnaryOp::Rest => "..",
+        };
+        write!(f, "{s}")
+    }
+}
+
 impl<'a> TryFrom<TokenKind<'a>> for UnaryOp {
     type Error = ();
 
@@ -937,6 +964,16 @@ pub enum ArithmeticOp {
     Sub
 }
 
+impl std::fmt::Display for ArithmeticOp {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let s = match self {
+            ArithmeticOp::Add => "+",
+            ArithmeticOp::Sub => "-",
+        };
+        write!(f, "{s}")
+    }
+}
+
 impl<'a> TryFrom<TokenKind<'a>> for ArithmeticOp {
     type Error = ();
 
@@ -953,6 +990,16 @@ impl<'a> TryFrom<TokenKind<'a>> for ArithmeticOp {
 pub enum TermOp {
     Mul,
     Div
+}
+
+impl std::fmt::Display for TermOp {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let s = match self {
+            TermOp::Div => "/",
+            TermOp::Mul => "*",
+        };
+        write!(f, "{s}")
+    }
 }
 
 impl<'a> TryFrom<TokenKind<'a>> for TermOp {
@@ -975,6 +1022,21 @@ pub enum ComparisonOp {
     GreaterEq,
     LessEq
 }
+
+impl std::fmt::Display for ComparisonOp {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let s = match self {
+            ComparisonOp::Equal => "=",
+            ComparisonOp::Greater => ">",
+            ComparisonOp::GreaterEq => ">=",
+            ComparisonOp::Less => "<",
+            ComparisonOp::LessEq => "<="
+        };
+        write!(f, "{s}")
+    }
+}
+
+
 
 impl<'a> TryFrom<TokenKind<'a>> for ComparisonOp {
     type Error = ();

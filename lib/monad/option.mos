@@ -1,0 +1,52 @@
+exports := {"some" "none" "map" "bind" "or" "or_lambda"}
+
+/**
+ * a -> Option<a>
+ */
+some := [value -> {:option
+    {
+        {:variant :some}
+        {:value value}
+    }
+}]
+
+/**
+ * -> Option
+ */ 
+none := [-> {:option
+    {
+        {:variant :none}
+    }
+}]
+
+/**
+ * Option<a> -> (a -> b) -> Option<b>
+ */
+map := [{:option {{:variant var} ..rest}} f ->
+    if var = :none then [none]
+    else [[{{:value value}} -> [some [f value]]] rest]
+]
+
+/**
+ *  Option<a> -> (a -> Option<b>) -> Option<b>
+ */
+bind := [{:option {{:variant var} ..rest}} f ->
+    if var = :none then [none]
+    else [[{{:value value}} -> [f value]] rest]
+]
+
+/**
+ * Option<a> -> b -> a|b
+ */
+or := [{:option {{:variant var} ..rest}} fallback ->
+    if var = :none then fallback
+    else [[{{:value value}} -> value] rest]
+]
+
+/**
+ * Option<a> -> (-> b) -> a|b
+ */
+or_lambda := [{:option {{:variant var} ..rest}} fallback ->
+    if var = :none then [fallback]
+    else [[{{:value value}} -> value] rest]
+]

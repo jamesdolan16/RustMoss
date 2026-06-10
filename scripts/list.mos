@@ -4,6 +4,8 @@
 [loadm "scripts/logic.mos" "lg"]
 [loadm "scripts/dbg.mos" "dbg"]
 
+exports := {"foldl" "foldr" "map" "flatmap" "reverse" "first" "last" "between" "get" "length" "first_n" "last_n"
+    "intersperse_n" "range" "find" "repeat"}
 /**
  *  Left-Associative fold over xs using lambda f starting from acc
  */
@@ -126,6 +128,6 @@ find := [xs p ->
 repeat := [n x ->
     loop := [i acc ->
         if i = 0 then acc
-        else [loop i - 1 acc|n]     
-    ]
+        else [loop (i - 1) acc|x]     
+    ][loop n {}]
 ]

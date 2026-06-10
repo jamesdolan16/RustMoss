@@ -80,7 +80,7 @@ impl<'a> Iterator for Lexer<'a> {
                                     break;
                                 }
                             }
-                            (TokenKind::DocBlock(&self.source.contents[start+3..end-2]), end)
+                            (TokenKind::DocBlock(Lexer::clean_docblock(&self.source.contents[start+3..end-2])), end)
                         } else {                            // Multi-line comment
                             while let Some((i, c)) = self.chars.next() {
                                 if c == '\n' {
@@ -250,6 +250,20 @@ impl<'a> Iterator for Lexer<'a> {
                 span: Span { start, end },
             });
         }
+    }
+
+
+}
+
+impl<'a> Lexer<'a> {
+    fn clean_docblock(raw: &'a str) -> String {
+        raw.lines()
+            .map(|line| line.trim())
+            .map(|line| line.strip_prefix('*').unwrap_or(line))
+            .map(|line| line.trim())
+            .filter(|line| !line.is_empty())
+            .collect::<Vec<_>>()
+            .join("\n")
     }
 }
 

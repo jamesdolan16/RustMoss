@@ -3,6 +3,8 @@
 */
 [loadm "scripts/list.mos" "l"]
 
+exports := {"print" "println" "print_all" "readln" "prompt" "cprompt"}
+
 print := [message -> {:effect
     {
         {:kind "print"}
@@ -26,3 +28,15 @@ readln := [-> {:effect
         {:kind "readline"}
     }
 }]
+
+prompt := [message next ->
+    [print message]
+    input := [readln]
+    if !(input = "") then [next input] else :null
+]
+
+cprompt := [message next on_cancel ->
+    [print message]
+    input := [readln]
+    if !(input = "") then [next input] else [on_cancel]
+]

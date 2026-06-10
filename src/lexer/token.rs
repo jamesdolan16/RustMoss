@@ -1,6 +1,6 @@
 use crate::parser::{ArithmeticOp, ComparisonOp, TermOp, UnaryOp};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Token<'a> {
     pub kind: TokenKind<'a>,
     pub span: Span,
@@ -10,7 +10,7 @@ impl<'a> Token<'a> {
 
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Copy, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum TokenKind<'a> {
     Atom(&'a str),
     Symbol(&'a str),
@@ -18,7 +18,7 @@ pub enum TokenKind<'a> {
     IntLiteral(&'a str),
     FloatLiteral(&'a str),
     BoolLiteral(&'a str),
-    DocBlock(&'a str),
+    DocBlock(String),
     Not,
     Inspect,
     Add,
