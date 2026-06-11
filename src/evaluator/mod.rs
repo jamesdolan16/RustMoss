@@ -12,11 +12,15 @@ pub struct Evaluator {
     file_handles: Vec<File>,
     repl_mode: bool,
     annotations: HashMap<String, String>,
-    current_dir: PathBuf
+    current_dir: PathBuf,
+    lib_dir: PathBuf
 }
 
 impl Evaluator {
     pub fn new(repl_mode: bool, current_dir: PathBuf) -> Self {
+        let cwd = std::env::current_dir()
+            .unwrap_or_else(|_| PathBuf::from("."));
+
         Self {
             env_stack: Vec::new(),
             _call_stack: Vec::new(),
@@ -24,7 +28,8 @@ impl Evaluator {
             file_handles: Vec::new(),
             repl_mode,
             annotations: HashMap::new(),
-            current_dir
+            current_dir,
+            lib_dir: cwd.join("lib"),
         }
     }
 
@@ -50,15 +55,42 @@ impl Evaluator {
         }
     }
 
-    pub fn load_module(&mut self, path: String, namespace: String) -> Result<(), EvalError> {
-        let resolved_path = self.resolve_path(&path);
+    fn resolve_module_path(&self, requested: &str) -> Option<PathBuf> {
+        let p = Path::new(requested);
 
-        let Ok(contents) = fs::read_to_string(resolved_path) else {
+        if p.is_absolute() && p.exists() {
+            return Some(p.to_path_buf());
+        }
+
+        let local = self.current_dir.join(p);
+        if local.exists() {
+            return Some(local);
+        }
+
+        let lib_mod = self.lib_dir.join(requested).join("mod.mos");
+        if lib_mod.exists() {
+            return Some(lib_mod);
+        }
+
+        let lib_path = self.lib_dir.join(p);
+        if lib_path.exists() {
+            return Some(lib_path);
+        }
+
+        None
+    }
+
+    pub fn load_module(&mut self, path: String, namespace: String) -> Result<(), EvalError> {
+        let Some(resolved_path) = self.resolve_module_path(&path) else {
+            return Err(EvalError::global(EvalErrorKind::FailedToOpenFile));
+        };
+
+        let Ok(contents) = fs::read_to_string(&resolved_path) else {
             return Err(EvalError::global(EvalErrorKind::FailedToOpenFile));
         };
 
         let source = SourceFile {
-            path,
+            path: resolved_path.to_string_lossy().to_string(),
             contents: contents
         };
 
@@ -370,8 +402,6 @@ impl Evaluator {
             Expr::Construction { elements } => self.eval_construction(elements),
             Expr::Concatenation { left, right } =>
                 self.eval_concatenation(left, right),
-            Expr::Pipeline { input: _, stages: _ } => Ok(Value::Null), //self.eval_pipeline(input, stages),
-            Expr::ReducerStage { init: _, body: _ } => Ok(Value::Null),
             Expr::Unary { op, expr } => self.eval_unary(op, expr),
             Expr::Arithmetic { left, op, right } =>
                 self.eval_arithmetic(left, op, right),
@@ -953,7 +983,7 @@ pub enum Value {
 
 impl Value {
     fn inspect_type(&self) -> String {
-        String::from(match self {
+        String::from(format!("type_{}", match self {
             Value::Null => "null",
             Value::Bool(_) => "bool",
             Value::Int(_) => "int",
@@ -963,7 +993,7 @@ impl Value {
             Value::Construction(_) => "construction",
             Value::Lambda(_) => "lambda",
             Value::Intrinsic(_) => "intrinsic"
-        })
+        }))
     }
 
     fn append_into(self, out: &mut Vec<Value>) {
@@ -1165,6 +1195,9 @@ impl EvalError {
             }
             EvalErrorKind::UninitialisedBinding(id) => {
                 format!("binding `{id}` used before initialisation")
+            }
+            EvalErrorKind::FailedToLoadModule(load_errors) => {
+                format!("Failed to load module due to:\n {}", load_errors.join("\n"))
             }
             other => format!("{other:?}"),
         }

@@ -128,14 +128,6 @@ impl<'a> Iterator for Lexer<'a> {
                         (TokenKind::Greater, start + 1)
                     }
                 },
-                '~' => {
-                    if self.peek_char() == Some('>') {
-                        self.chars.next();
-                        (TokenKind::Pipeline, start + 2)
-                    } else {
-                        panic!("Invalid '~' (did you mean '~>')")
-                    }
-                },
                 ':' => {
                     let next_char = self.peek_char();
 

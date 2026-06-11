@@ -1,5 +1,5 @@
 [package]
-name = "rust"
+name = "mosslang"
 version = "0.1.0"
 edition = "2021"
 
@@ -9,3 +9,5 @@ edition = "2021"
 clap = { version = "4.5.60", features = ["derive"] }
 rand = "0.8"
 rustyline = "18.0.0"
+tokio = { version = "1.52.3", features = ["full"] }
+tower-lsp = "0.20.0"

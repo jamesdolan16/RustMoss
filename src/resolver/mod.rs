@@ -179,12 +179,10 @@ impl Resolver {
         match &mut node.expr {
             Expr::Rest { .. } => {
                 Ok(())
-            },
-
+            }
             Expr::Identifier(_) => {
                 self.capture_identifer(node)
             }
-
             Expr::Conditional { cond, then, do_else } => {
                 self.resolve_expr(cond)?;
                 self.resolve_expr(then)?;
@@ -193,15 +191,6 @@ impl Resolver {
                 }
                 Ok(())
             }
-
-            Expr::Pipeline { input, stages } => {
-                self.resolve_expr(input)?;
-                for stage in stages {
-                    self.resolve_expr(stage)?;
-                }
-                Ok(())
-            }
-
             Expr::Concatenation { left, right }
             | Expr::Comparison { left, right, .. }
             | Expr::Arithmetic { left, right, .. }
@@ -209,11 +198,9 @@ impl Resolver {
                 self.resolve_expr(left)?;
                 self.resolve_expr(right)
             }
-
             Expr::Unary { expr, .. } => {
                 self.resolve_expr(expr)
             }
-
             Expr::Call { callee, args } => {
                 self.resolve_expr(callee)?;
                 for arg in args {
@@ -221,23 +208,15 @@ impl Resolver {
                 }
                 Ok(())
             }
-
             Expr::Lambda { params, bindings, body } => {
                 self.resolve_lambda(params, bindings, body)
             }
-
-            Expr::ReducerStage { init, body } => {
-                self.resolve_expr(init)?;
-                self.resolve_expr(body)
-            }
-
             Expr::Construction { elements } => {
                 for element in elements {
                     self.resolve_expr(element)?;
                 }
                 Ok(())
             }
-
             // These do not reference bindings.
             Expr::Symbol(_)
             | Expr::Int(_)

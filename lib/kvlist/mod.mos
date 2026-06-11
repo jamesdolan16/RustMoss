@@ -1,0 +1,69 @@
+/*
+    Key Value List Library
+*/
+[loadm "dbg" "dbg"]
+[loadm "list" "l"]
+
+exports := {"new" "get" "get_in" "insert" "update" "update_in" "pipe" "filter" "keys" "values"}
+
+new := [_ -> {}]
+
+get := [xs key ->
+    found := [l_find xs [{k v} -> key = k]]
+    if [l_length found] = 2 then [[->
+        {k v} := found
+        v
+    ]] else :null
+]
+
+get_in := [xs path ->
+    {p ..rest} := path
+    if rest = {} then [get xs p]
+    else [get_in [get xs p] rest]
+]
+
+insert := [xs key value ->
+    loop := [xs acc ->
+        if xs = {} then acc|{{key value}}
+        else [[->
+            {{k v} ..tail} := xs
+            if k = key then [loop tail acc]
+            else [loop tail acc|{{k v}}]
+        ]]
+    ]
+    [loop xs {}]
+]
+
+update := [xs key f ->
+    [insert xs key [f [get xs key]]]
+]
+
+update_in := [xs path f ->
+    if path = {} then [f xs]
+    else [[->
+        {key ..rest} := path
+        [update xs key [child ->
+            base := if child = :null then [new {}] else child
+            [update_in base rest f]
+        ]]
+    ]]
+]
+
+pipe := [steps ->
+    loop := [steps r ->
+        if steps = {} then r
+        else [[->
+            {step ..rest} := steps
+            [loop rest [step r]]
+        ]]
+    ]
+    [loop steps :null]
+]
+
+filter := [xs p ->
+    [l_foldl xs [acc x -> if [p x] then acc|x else acc] {}]
+]
+
+keys := [xs -> [l_map xs [{k v} -> k]]]
+
+values := [xs -> [dbg_log xs][l_map xs [{k v} -> v]]]

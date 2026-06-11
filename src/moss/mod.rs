@@ -1,8 +1,8 @@
-use std::{cell::RefCell, collections::HashMap, io::{self, Write}, path::Path, rc::Rc};
+use std::{cell::RefCell, collections::HashMap, path::Path, rc::Rc};
 
 use rustyline::DefaultEditor;
 
-use crate::{evaluator::{self, Env, Evaluator}, lexer::{Lexer, SourceFile, token::TokenKind}, parser::Parser, resolver::Resolver};
+use crate::{evaluator::{Env, Evaluator}, lexer::{Lexer, SourceFile, token::TokenKind}, parser::Parser, resolver::Resolver};
 
 pub struct RunOutput {
     pub env: Option<Rc<RefCell<Env>>>,

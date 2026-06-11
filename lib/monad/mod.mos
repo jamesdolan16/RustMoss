@@ -2,19 +2,25 @@
 [loadm "result.mos" "result"]
 
 exports := {
-    "option_some"
-    "option_none"
+    "some"
+    "none"
     "option_map"
     "option_bind"
     "option_or"
     "option_or_lambda"
-    "result_ok"
-    "result_err"
+    "ok"
+    "err"
     "result_map"
     "result_bind"
     "option_to_result"
     "result_to_option"
 }
+
+some := option_some
+none := option_none
+
+ok := result_ok
+err := result_err
 
 /**
  * Option<T> -> Result<T,E>

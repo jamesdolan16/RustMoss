@@ -1,0 +1,137 @@
+
+[loadm "logic" "lg"]
+[loadm "dbg" "dbg"]
+
+exports := {"foldl" "foldr" "map" "flatmap" "reverse" "first" "last" "between" "get" "length" "first_n" "last_n"
+    "intersperse_n" "range" "find" "repeat"}
+    
+/**
+ *  Left-Associative fold over xs using lambda f starting from acc
+ * 
+ *  {*} -> [T -> * -> T] -> T -> T
+ */
+foldl := [xs f acc ->
+    if xs = {} then acc
+    else [[-> 
+        {head ..tail} := xs
+        [foldl tail f [f acc head]]
+    ]]
+]
+
+/**
+ *  Right-Associative fold over xs using lambda f starting from i
+ * 
+ *  {*} -> [T -> * -> T] -> T -> T
+ */
+foldr := [xs f i ->
+    if xs = {} then i
+    else [[->
+        {head ..tail} := xs
+        [f [foldr tail f i] head]
+    ]]
+]
+
+/**
+ *  Map f to xs
+ */
+map := [xs f ->
+    [foldl xs [acc x -> acc|{[f x]}] {}]
+]
+
+/**
+ *  Map f to xs and flatten the result once
+ */
+flatmap := [xs f ->
+    [foldl xs [acc x -> acc|[f x]] {}]
+]
+
+/**
+ *  Reverse xs
+ */
+reverse := [xs ->
+    [foldl xs [acc x -> x|acc] {}]
+]
+
+/**
+ *  First x in xs
+ */
+first := [{head ..tail} -> head]
+
+/**
+ *  Last x in xs
+ */
+last := [xs ->
+    [first [reverse xs]]
+]
+
+/**
+ *  Elements between start and end inclusive
+ *  Note: Does not support negative indices start and end
+ */
+between := [xs start end ->
+    next := [xs i acc ->
+        if xs = {} then acc
+        else [[->
+            {head ..tail} := xs
+
+            if i = end then acc|head 
+            else if i >= start then [next tail i + 1 acc|head]
+            else [next tail i + 1 acc]
+        ]]
+    ]
+    [next xs 0 {}]
+]
+
+/**
+ * Element at i in xs
+ * 
+ * Note: Does not support negative value for i
+ */
+get := [xs i -> [between xs i i]]
+
+length := [xs -> [foldl xs [acc x -> acc + 1] 0]]
+
+first_n := [xs n -> [between xs 0 n - 1]]
+
+last_n := [xs n -> 
+    len := [length xs]
+    [between xs (len - n) (len - 1)]
+]
+
+intersperse_n := [xs x n ->
+    loop := [xs i acc ->
+        if [lg_and [-> xs = {}] [-> i = n]] then acc|x
+        else if xs = {} then acc
+        else [[->
+            {head ..tail} := xs
+            if i = n then [loop tail 1 acc|x|head]
+            else [loop tail (i + 1) acc|head]
+        ]]
+    ]
+    [loop xs 0 {}]
+]
+
+range := [start end ->
+    loop := [i acc -> 
+        if i > end then acc else [loop i + 1 acc|i]
+    ]
+    [loop start {}]
+]
+
+find := [xs p ->
+    loop := [xs ->
+        if xs = {} then :null
+        else [[->
+            {head ..tail} := xs
+            if [p head] then head else [loop tail]
+        ]]
+    ]
+    [loop xs]
+]
+
+repeat := [n x ->
+    loop := [i acc ->
+        if i = 0 then acc
+        else [loop (i - 1) acc|x]     
+    ][loop n {}]
+]

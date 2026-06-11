@@ -63,10 +63,6 @@
     "sigils": {
       "patterns": [
         {
-          "name": "keyword.operator.pipeline.moss",
-          "match": "~>"
-        },
-        {
           "name": "keyword.operator.arrow.moss",
           "match": "->"
         },

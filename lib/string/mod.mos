@@ -1,0 +1,8 @@
+[loadm "list" "l"]
+
+exports := {"join"}
+
+join := [xs sep ->
+    /*[trim sep [l_foldl xs [acc head -> acc + head + sep] ""]]*/
+    [l_foldl xs [acc head -> acc + head + sep] ""]
+]

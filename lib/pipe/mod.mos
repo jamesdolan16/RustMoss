@@ -1,0 +1,29 @@
+[loadm "list" "l"]
+
+exports := {
+    "pipe"
+    "short_pipe"
+}
+
+/**
+ * {(a -> b)} -> c -> d
+ */
+pipe := [steps initial ->
+    loop := [last left ->
+        if left = {} then last
+        else [[{step ..rest} -> [loop [step last] rest]] left]
+    ][loop initial steps]
+]
+
+/**
+ * Short-circuiting pipe, breaks when pred is true
+ * 
+ * {(a -> b)} -> c -> (a -> bool) -> d
+ */
+short_pipe := [steps initial pred ->
+    loop := [last left ->
+        if [pred last] then last
+        else if left = {} then last
+        else [[{step ..rest} -> [loop [step last] rest]] left]
+    ][loop initial steps]
+]

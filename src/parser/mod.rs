@@ -343,12 +343,12 @@ impl<'a> Parser<'a> {
 
     pub fn conditional(&mut self) -> ExprResult {
         if !self.consume(TokenKind::Atom("if")) {
-            return self.pipeline();
+            return self.concatenation();
         }
 
         let mut span = Span { start: 0, end: 0 };
 
-        let cond = Box::new(self.pipeline()?);
+        let cond = Box::new(self.concatenation()?);
         span.start = cond.span.start;
 
         if !self.consume(TokenKind::Atom("then")) {
@@ -381,49 +381,49 @@ impl<'a> Parser<'a> {
         })
     }
 
-    pub fn pipeline(&mut self) -> ExprResult {
-        let lhs = self.concatenation()?;
+    // pub fn pipeline(&mut self) -> ExprResult {
+    //     let lhs = self.concatenation()?;
 
-        if !self.consume(TokenKind::Pipeline) {
-            return Ok(lhs);
-        }
+    //     if !self.consume(TokenKind::Pipeline) {
+    //         return Ok(lhs);
+    //     }
 
-        let mut stages = Vec::new();
-        stages.push(self.reducer_stage()?);
+    //     let mut stages = Vec::new();
+    //     stages.push(self.reducer_stage()?);
 
-        while self.consume(TokenKind::Pipeline) {
-            stages.push(self.reducer_stage()?);
-        }
+    //     while self.consume(TokenKind::Pipeline) {
+    //         stages.push(self.reducer_stage()?);
+    //     }
 
-        let span = Span {
-            start: lhs.span.start,
-            end: stages.last().map(|s| s.span.end).unwrap_or(lhs.span.end),
-        };
+    //     let span = Span {
+    //         start: lhs.span.start,
+    //         end: stages.last().map(|s| s.span.end).unwrap_or(lhs.span.end),
+    //     };
 
-        Ok(ExprNode {
-            expr: Expr::Pipeline {
-                input: Box::new(lhs),
-                stages,
-            },
-            span,
-        })
-    }
+    //     Ok(ExprNode {
+    //         expr: Expr::Pipeline {
+    //             input: Box::new(lhs),
+    //             stages,
+    //         },
+    //         span,
+    //     })
+    // }
 
-    pub fn reducer_stage(&mut self) -> ExprResult {
-        let init = Box::new(self.expression()?);
+    // pub fn reducer_stage(&mut self) -> ExprResult {
+    //     let init = Box::new(self.expression()?);
 
-        if let Some(body) = self.try_identifier().or_else(|| self.try_application()) {
-            let span = Span { start: init.span.start, end: body.span.end };
-            let expr = Expr::ReducerStage { 
-                init,
-                body: Box::new(body)
-            };
+    //     if let Some(body) = self.try_identifier().or_else(|| self.try_application()) {
+    //         let span = Span { start: init.span.start, end: body.span.end };
+    //         let expr = Expr::ReducerStage { 
+    //             init,
+    //             body: Box::new(body)
+    //         };
 
-            Ok(ExprNode { expr, span })
-        } else {
-            Err(ParseError::InvalidReducerStage { index: self.index })
-        }
-    }
+    //         Ok(ExprNode { expr, span })
+    //     } else {
+    //         Err(ParseError::InvalidReducerStage { index: self.index })
+    //     }
+    // }
 
     pub fn concatenation(&mut self) -> ExprResult {
         let mut lhs = self.comparison()?;
@@ -798,9 +798,9 @@ impl<'a> Parser<'a> {
         out
     }
 
-    fn hex_digit(c: char) -> Option<u8> {
-        c.to_digit(16).map(|d| d as u8)
-    }
+    // fn hex_digit(c: char) -> Option<u8> {
+    //     c.to_digit(16).map(|d| d as u8)
+    // }
 }
 
 #[derive(Debug, PartialEq, Eq, Clone)]
@@ -876,10 +876,6 @@ pub enum Expr {
         then: Box<ExprNode>,
         do_else: Option<Box<ExprNode>>
     },
-    Pipeline {
-        input: Box<ExprNode>,
-        stages: Vec<ExprNode>
-    },
     Concatenation {
         left: Box<ExprNode>,
         right: Box<ExprNode>
@@ -911,10 +907,6 @@ pub enum Expr {
         params: Vec<Assignable>,
         bindings: HashSet<String>,
         body: Vec<StmtNode>
-    },
-    ReducerStage {
-        init: Box<ExprNode>,
-        body: Box<ExprNode>
     },
     Construction {
         elements: Vec<ExprNode>
@@ -1071,9 +1063,6 @@ pub enum ParseError {
     InvalidStatement {
         index: usize,
     },
-    InvalidReducerStage {
-        index: usize,
-    },
 }
 
 #[derive(Debug, PartialEq, Eq, Clone)]
@@ -1082,7 +1071,7 @@ pub struct FoundToken {
     pub span: Span,
 }
 
-fn line_col(line_starts: Vec<usize>, pos: usize) -> (usize, usize) {
+pub fn line_col(line_starts: Vec<usize>, pos: usize) -> (usize, usize) {
     let line_idx = match line_starts.binary_search(&pos) {
         Ok(i) => i,
         Err(i) => i.saturating_sub(1),
@@ -1160,10 +1149,6 @@ impl<'a> ParseError {
             ParseError::InvalidStatement { index } => {
                 let (line, col) = line_col(line_starts, *index);
                 format!("{} Parse error at line {}, column {}: invalid statement", file_name, line, col)
-            }
-            ParseError::InvalidReducerStage { index } => {
-                let (line, col) = line_col(line_starts, *index);
-                format!("{} Parse error at line {}, column {}: invalid reducer stage", file_name, line, col)
             }
         }
     }

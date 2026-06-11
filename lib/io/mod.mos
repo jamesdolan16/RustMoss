@@ -1,0 +1,60 @@
+/*
+    IO Module
+*/
+[loadm "list" "l"]
+
+exports := {"print" "println" "print_all" "readln" "prompt" "cprompt"}
+
+/**
+ * a -> Effect<null>
+ */
+print := [message -> {:effect
+    {
+        {:kind "print"}
+        {:message message}
+    }
+}]
+
+/**
+ * a -> Effect<null>
+ */
+println := [message -> {:effect
+    {
+        {:kind "println"}
+        {:message message}
+    }
+}]
+
+/**
+ * {a} -> null
+ */
+print_all := [messages ->
+    [l_foldl messages [_ m -> [print m]] :null]
+]
+
+/**
+ * -> Effect<string>
+ */
+readln := [-> {:effect
+    {
+        {:kind "readline"}
+    }
+}]
+
+/**
+ * a -> (string -> b) -> b|:null
+ */
+prompt := [message next ->
+    [print message]
+    input := [readln]
+    if !(input = "") then [next input] else :null
+]
+
+/**
+ * a -> (string -> b) -> (-> c) -> b|c
+ */
+cprompt := [message next on_cancel ->
+    [print message]
+    input := [readln]
+    if !(input = "") then [next input] else [on_cancel]
+]

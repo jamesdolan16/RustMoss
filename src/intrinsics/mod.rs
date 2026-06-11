@@ -1,4 +1,4 @@
-use crate::{evaluator::{EvalError, EvalErrorKind, Evaluator, ExprResult, LambdaValue, Value}};
+use crate::{evaluator::{EvalError, EvalErrorKind, Evaluator, ExprResult, Value}};
 
 pub fn i_try(evaluator: &mut Evaluator, args: Vec<Value>) -> ExprResult {
     let [arg]: [Value; 1] = args

@@ -1,0 +1,24 @@
+exports := {"open" "read" "write"}
+
+open := [path mode -> {:effect
+    {
+        {:kind "fopen"}
+        {:path path}
+        {:mode mode}
+    }
+}]
+
+read := [handle -> {:effect
+    {
+        {:kind "fread"}
+        {:handle handle}
+    }
+}]
+
+write := [handle payload -> {:effect
+    {
+        {:kind "fwrite"}
+        {:handle handle}
+        {:payload payload}
+    }
+}]

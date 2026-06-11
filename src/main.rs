@@ -8,11 +8,12 @@ mod resolver;
 mod evaluator;
 mod intrinsics;
 mod moss;
+mod analyzer;
 
 use lexer::{SourceFile};
 use std::error::Error;
 
-use crate::moss::{RunOutput, run_repl};
+use crate::moss::{RunOutput};
 
 #[derive(ClapParser)]
 struct Args {
@@ -21,6 +22,15 @@ struct Args {
 
     #[arg(short, long)]
     file: Option<String>,
+
+    #[arg(short, long)]
+    debug: bool,
+
+    #[arg(long)]
+    line: Option<usize>,
+
+    #[arg(long)]
+    col: Option<usize>,
 }
 
 fn main() -> Result<(), Box<dyn Error>> {
@@ -29,8 +39,24 @@ fn main() -> Result<(), Box<dyn Error>> {
     if args.repl {
         println!("Moss Repl Mode");
         moss::run_repl();
+    } else if args.debug {
+        let path = args.file.unwrap();
+        let contents = fs::read_to_string(path.clone())?;
+
+        let source = SourceFile{
+            path: path.clone(),
+            contents: contents.clone()
+        };
+
+        if let (Some(line), Some(col)) = (args.line, args.col) {
+           let annotation = analyzer::hover_at(&source, line - 1, col - 1).unwrap_or("".into());
+           print!("{}", annotation);
+        } else {
+            let result = analyzer::analyze_source(&source);
+            dbg!(result);
+        }
     } else {
-        let path = args.file.unwrap_or(String::from("<repl>"));
+        let path = args.file.unwrap();
         let contents = fs::read_to_string(path.clone())?;
 
         let input = SourceFile{
