@@ -253,9 +253,10 @@ impl<'a> Lexer<'a> {
             .map(|line| line.trim())
             .map(|line| line.strip_prefix('*').unwrap_or(line))
             .map(|line| line.trim())
-            .filter(|line| !line.is_empty())
             .collect::<Vec<_>>()
             .join("\n")
+            .trim()
+            .to_string()
     }
 }
 

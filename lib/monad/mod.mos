@@ -4,7 +4,7 @@
 exports := {
     "some"
     "none"
-    "option_map"
+    "map_option"
     "option_bind"
     "option_or"
     "option_or_lambda"
@@ -16,8 +16,20 @@ exports := {
     "result_to_option"
 }
 
+
+
 some := option_some
 none := option_none
+
+map_option := [value f ->
+    result := [option_map value f]
+    if result = :null then [raise :InvalidArgumentException] else [ok result]
+]
+
+try_map_option := [value f ->
+    result := [option_map value f]
+    if result = :null then [err :InvalidArgumentException] else [ok result]
+]
 
 ok := result_ok
 err := result_err

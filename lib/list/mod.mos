@@ -6,22 +6,36 @@ exports := {"foldl" "foldr" "map" "flatmap" "reverse" "first" "last" "between" "
     "intersperse_n" "range" "find" "repeat"}
     
 /**
- *  Left-Associative fold over xs using lambda f starting from acc
+ * Left-Associative fold over xs using lambda f starting from i
  * 
- *  {*} -> [T -> * -> T] -> T -> T
+ * ```moss
+ * xs: construction f: lambda i: value -> value
+ * ```
+ * 
+ * For homogenous **xs**
+ * ```moss
+ * [xs: {a} f: [b a -> b] i: b -> b]
+ * ```
  */
-foldl := [xs f acc ->
-    if xs = {} then acc
+foldl := [xs f i ->
+    if xs = {} then i
     else [[-> 
         {head ..tail} := xs
-        [foldl tail f [f acc head]]
+        [foldl tail f [f i head]]
     ]]
 ]
 
 /**
- *  Right-Associative fold over xs using lambda f starting from i
+ * Right-Associative fold over xs using lambda f starting from i
  * 
- *  {*} -> [T -> * -> T] -> T -> T
+ * ```moss
+ * xs: construction f: lambda i: value -> value
+ * ```
+ * 
+ * For homogenous **xs**
+ * ```moss
+ * [xs: {a} f: [b a -> b] i: b -> b]
+ * ```
  */
 foldr := [xs f i ->
     if xs = {} then i
@@ -32,14 +46,19 @@ foldr := [xs f i ->
 ]
 
 /**
- *  Map f to xs
+ * Map f over xs
+ * 
+ * If xs is homogenous:
+ * ```moss
+ * [xs: {a} f: [a -> b] -> {b}]
+ * ```
  */
 map := [xs f ->
     [foldl xs [acc x -> acc|{[f x]}] {}]
 ]
 
 /**
- *  Map f to xs and flatten the result once
+ *  Map f over xs and flatten the result once
  */
 flatmap := [xs f ->
     [foldl xs [acc x -> acc|[f x]] {}]
@@ -66,7 +85,8 @@ last := [xs ->
 
 /**
  *  Elements between start and end inclusive
- *  Note: Does not support negative indices start and end
+ * 
+ *  **Note**: Does not support negative indices start and end
  */
 between := [xs start end ->
     next := [xs i acc ->
@@ -85,7 +105,7 @@ between := [xs start end ->
 /**
  * Element at i in xs
  * 
- * Note: Does not support negative value for i
+ * **Note**: Does not support negative value for i
  */
 get := [xs i -> [between xs i i]]
 
@@ -133,5 +153,6 @@ repeat := [n x ->
     loop := [i acc ->
         if i = 0 then acc
         else [loop (i - 1) acc|x]     
-    ][loop n {}]
+    ]
+    [loop n {}]
 ]

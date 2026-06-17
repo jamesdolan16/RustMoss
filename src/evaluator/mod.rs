@@ -4,12 +4,14 @@ use rand::Rng;
 
 use crate::{lexer::{SourceFile, token::Span}, moss::{RunOutput, run_program}, parser::{ArithmeticOp, Assignable, ComparisonOp, Expr, ExprNode, Pattern, Program, Stmt, StmtNode, TermOp, UnaryOp}};
 use crate::intrinsics;
+use crate::effects;
 
 pub struct Evaluator {
     env_stack: Vec<Rc<RefCell<Env>>>,
     _call_stack: Vec<String>,
-    intrinsics: HashMap<String, IntrinsicFn>,
-    file_handles: Vec<File>,
+    pub intrinsics: HashMap<String, IntrinsicFn>,
+    pub effects: HashMap<String, EffectFn>,
+    pub file_handles: Vec<File>,
     repl_mode: bool,
     annotations: HashMap<String, String>,
     current_dir: PathBuf,
@@ -25,6 +27,7 @@ impl Evaluator {
             env_stack: Vec::new(),
             _call_stack: Vec::new(),
             intrinsics: HashMap::new(),
+            effects: HashMap::new(),
             file_handles: Vec::new(),
             repl_mode,
             annotations: HashMap::new(),
@@ -45,7 +48,7 @@ impl Evaluator {
         self.annotations.clone()
     }
 
-    fn resolve_path(&self, path: &str) -> PathBuf {
+    pub fn resolve_path(&self, path: &str) -> PathBuf {
         let p = Path::new(path);
 
         if p.is_absolute() {
@@ -128,10 +131,7 @@ impl Evaluator {
     }
 
     fn install_intrinsics(&mut self) {
-        self.intrinsics.insert("try".into(), intrinsics::i_try);
-        self.intrinsics.insert("chars".into(), intrinsics::i_chars);
-        self.intrinsics.insert("loadm".into(), intrinsics::i_loadm);
-        self.intrinsics.insert("annotate".into(), intrinsics::i_annotate);
+        intrinsics::install(self);
 
         let env = self.get_current_env();
         let mut env = env.borrow_mut();
@@ -144,6 +144,10 @@ impl Evaluator {
         }
     }
 
+    fn install_effects(&mut self) {
+        effects::install(self);
+    }
+
     fn get_current_env(&self) -> Rc<RefCell<Env>> {
         self.env_stack.last().unwrap().clone()
     }
@@ -154,6 +158,7 @@ impl Evaluator {
                 .push(Rc::new(RefCell::new(Env::new(bindings, None))));
 
             self.install_intrinsics();
+            self.install_effects();
         } else {
             let env = self.get_current_env();
             let mut env = env.borrow_mut();
@@ -444,153 +449,15 @@ impl Evaluator {
             options.insert(tag, payload);
         };
 
-        match options.get("kind") {
-            Some(Value::String(kind)) if kind == "print" => {
-                let Some(message) = options.get("message") else {
-                    return Err(EvalError::global(EvalErrorKind::MalformedEffectPayload));
-                };
-
-                print!("{}", message.to_string());
-            },
-            Some(Value::String(kind)) if kind == "println" => {
-                let Some(message) = options.get("message") else {
-                    return Err(EvalError::global(EvalErrorKind::MalformedEffectPayload));
-                };
-
-                println!("{}", message.to_string());
-            },
-            Some(Value::String(kind)) if kind == "readline" => {
-                let mut input = String::new();
-                
-                io::stdout().flush().unwrap();
-                io::stdin().read_line(&mut input).unwrap();
-
-                return Ok(Value::String(input.trim_end().to_string()));
-            },
-            Some(Value::String(kind)) if kind == "load_module" => {
-                let (Some(Value::String(path)), Some(Value::String(namespace))) = (options.get("path"), options.get("namespace")) else {
-                    return Err(EvalError::global(EvalErrorKind::MalformedEffectPayload));
-                };
-
-                self.load_module(path.into(), namespace.into())?;
-            },
-            Some(Value::String(kind)) if kind == "rand" => {
-                let (Some(Value::Int(low)), Some(Value::Int(high))) = (options.get("low"), options.get("high")) else {
-                    return Err(EvalError::global(EvalErrorKind::MalformedEffectPayload));
-                };
-
-                return Ok(Value::Int(rand::thread_rng().gen_range(*low..=*high)))
-            },
-            Some(Value::String(kind)) if kind == "time" => {
-                let now = SystemTime::now()
-                    .duration_since(UNIX_EPOCH)
-                    .unwrap();
-                
-                return Ok(Value::Int(i64::try_from(now.as_secs()).unwrap()))
-            },
-            Some(Value::String(kind)) if kind == "fopen" => {
-                let (Some(Value::String(path)), Some(Value::String(mode))) = (options.get("path"), options.get("mode")) else {
-                    return Err(EvalError::global(EvalErrorKind::MalformedEffectPayload));
-                };
-
-                let mut options = OpenOptions::new();
-                if mode.contains("r") {
-                    options.read(true);
-                }
-                
-                if mode.contains("w") {
-                    options.write(true);
-                }
-                
-                if mode.contains("+") {
-                    options.create(true);
-                }
-
-                let Ok(handle) = options.open(self.resolve_path(path)) else {
-                    return Err(EvalError::global(EvalErrorKind::FailedToOpenFile));
-                };
-
-                self.file_handles.push(handle);
-
-                return Ok(Value::Construction(vec![
-                    Value::Symbol("file_handle".into()),
-                    Value::Construction(vec![
-                        Value::Construction(vec![
-                            Value::Symbol("id".into()),
-                            Value::Int((self.file_handles.len() - 1) as i64)
-                        ]),
-                        Value::Construction(vec![
-                            Value::Symbol("path".into()),
-                            Value::String(path.to_string())
-                        ]),
-                        Value::Construction(vec![
-                            Value::Symbol("mode".into()),
-                            Value::String(mode.to_string())
-                        ])
-                    ])
-                ]));
-            },
-            Some(Value::String(kind)) if kind == "fread" => {
-                let Some(rt_handle) = options.get("handle") else {
-                    return Err(EvalError::global(EvalErrorKind::MalformedEffectPayload));
-                };
-                
-                let Some(("file_handle", body)) = rt_handle.as_tagged_pair() else {
-                    return Err(EvalError::global(EvalErrorKind::MalformedEffectPayload));
-                };
-
-                let Some(fields) = body.as_kv_list() else {
-                    return Err(EvalError::global(EvalErrorKind::MalformedEffectPayload));
-                };
-
-                let Some(Value::Int(handle_id)) = fields.get("id") else {
-                    return Err(EvalError::global(EvalErrorKind::MalformedEffectPayload));
-                };
-
-                let Some(handle) = self.file_handles.get_mut(*handle_id as usize) else {
-                    return Err(EvalError::global(EvalErrorKind::InvalidHandle))
-                };
-
-                let mut buf = String::new();
-                let _ = handle.read_to_string(&mut buf);
-                return Ok(Value::String(buf));
-            },
-            Some(Value::String(kind)) if kind == "fwrite" => {
-                let Some(rt_handle) = options.get("handle") else {
-                    return Err(EvalError::global(EvalErrorKind::MalformedEffectPayload));
-                };
-                
-                let Some(("file_handle", body)) = rt_handle.as_tagged_pair() else {
-                    return Err(EvalError::global(EvalErrorKind::MalformedEffectPayload));
-                };
-
-                let Some(fields) = body.as_kv_list() else {
-                    return Err(EvalError::global(EvalErrorKind::MalformedEffectPayload));
-                };
-
-                let Some(Value::Int(handle_id)) = fields.get("id") else {
-                    return Err(EvalError::global(EvalErrorKind::MalformedEffectPayload));
-                };
-
-                let Some(handle) = self.file_handles.get_mut(*handle_id as usize) else {
-                    return Err(EvalError::global(EvalErrorKind::InvalidHandle))
-                };
-
-                let Some(Value::String(payload)) = options.get("payload") else {
-                    return Err(EvalError::global(EvalErrorKind::MalformedEffectPayload));
-                };
-
-                let Ok(bytes_writen) = handle.write(payload.as_bytes()) else {
-                    return Err(EvalError::global(EvalErrorKind::FileWriteError));
-                };
-
-                return Ok(Value::Int(bytes_writen as i64));
-            },
-            None => { return Err(EvalError::global(EvalErrorKind::MalformedEffectPayload)); },
-            _ => todo!()
+        let Some(Value::String(kind)) = options.get("kind") else {
+            return Err(EvalError::global(EvalErrorKind::MalformedEffectPayload));
         };
 
-        Ok(Value::Null)
+        let Some(effect_fn) = self.effects.get(kind) else {
+            return Err(EvalError::global(EvalErrorKind::UnknownEffect(kind.into())));
+        };
+
+        return effect_fn(self, options);
     }
 
     fn eval_lambda(
@@ -1260,7 +1127,9 @@ pub enum EvalErrorKind {
     MissingEnv,
     InvalidHandle,
     FileWriteError,
-    InvalidArguments
+    InvalidArguments,
+    UnknownEffect(String),
+    Raised(String),
 }
 
 impl EvalErrorKind {
@@ -1286,13 +1155,17 @@ impl EvalErrorKind {
             EvalErrorKind::InvalidHandle => "InvalidHandle",
             EvalErrorKind::FileWriteError => "FileWriteError",
             EvalErrorKind::InvalidArguments => "InvalidArguments",
+            EvalErrorKind::UnknownEffect(_) => "UnknownEffect",
+            EvalErrorKind::Raised(error_name) => error_name,
         };
 
         Value::Construction(vec![
             Value::Symbol("error".into()),
             Value::Construction(vec![
-                Value::Symbol("variant".into()),
-                Value::Symbol(variant.into()),
+                Value::Construction(vec![
+                    Value::Symbol("variant".into()),
+                    Value::Symbol(variant.into()),
+                ]),
             ]),
         ])
     }
@@ -1300,4 +1173,6 @@ impl EvalErrorKind {
 
 type StmtResult = Result<(), EvalError>;
 pub type ExprResult = Result<Value, EvalError>;
+
 type IntrinsicFn = fn(&mut Evaluator, Vec<Value>) -> ExprResult;
+type EffectFn = fn(&mut Evaluator, HashMap<&str, &Value>) -> ExprResult;

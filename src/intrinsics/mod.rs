@@ -1,64 +1,13 @@
-use crate::{evaluator::{EvalError, EvalErrorKind, Evaluator, ExprResult, Value}};
+use crate::{evaluator::{Evaluator}};
 
-pub fn i_try(evaluator: &mut Evaluator, args: Vec<Value>) -> ExprResult {
-    let [arg]: [Value; 1] = args
-        .clone()
-        .try_into()
-        .map_err(|_| EvalError::global(EvalErrorKind::ArityMismatch { expected: 1, found: args.len() }))?;
+mod core;
+mod string;
 
-    let Value::Lambda(l) = arg else {
-        return Err(EvalError::global(EvalErrorKind::InvalidArguments));
-    };
+pub fn install(evaluator: &mut Evaluator) {
+    evaluator.intrinsics.insert("try".into(), core::i_try);
+    evaluator.intrinsics.insert("loadm".into(), core::i_loadm);
+    evaluator.intrinsics.insert("annotate".into(), core::i_annotate);
+    evaluator.intrinsics.insert("raise".into(), core::i_raise);
 
-    match evaluator.call_lambda(l, Vec::new()) {
-        Ok(v) => Ok(v),
-        Err(e) => Ok(e.into_value())
-    }
-}
-
-pub fn i_chars(_: &mut Evaluator, args: Vec<Value>) -> ExprResult {
-    let [arg]: [Value; 1] = args
-        .clone()
-        .try_into()
-        .map_err(|_| EvalError::global(EvalErrorKind::ArityMismatch { expected: 1, found: args.len() }))?;
-
-    let Value::String(s) = arg else {
-        return Err(EvalError::global(EvalErrorKind::InvalidArguments));
-    };
-
-    return Ok(Value::Construction(s.chars().map(|c| Value::String(c.to_string())).collect()))
-}
-
-pub fn i_loadm(_: &mut Evaluator, args: Vec<Value>) -> ExprResult {
-    let [path_v, namespace_v]: [Value; 2] = args
-        .clone()
-        .try_into()
-        .map_err(|_| EvalError::global(EvalErrorKind::ArityMismatch { expected: 2, found: args.len() }))?;
-
-    let (Value::String(path), Value::String(namespace)) = (path_v, namespace_v) else {
-        return Err(EvalError::global(EvalErrorKind::InvalidArguments));
-    };
-
-    return Ok(Value::Construction(vec![
-        Value::Symbol("effect".into()),
-        Value::Construction(vec![
-            Value::Construction(vec![Value::Symbol("kind".into()), Value::String("load_module".into())]),
-            Value::Construction(vec![Value::Symbol("path".into()), Value::String(path)]),
-            Value::Construction(vec![Value::Symbol("namespace".into()), Value::String(namespace)]),
-        ])
-    ]))
-}
-
-pub fn i_annotate(evaluator: &mut Evaluator, args: Vec<Value>) -> ExprResult {
-    let [arg]: [Value; 1] = args
-        .clone()
-        .try_into()
-        .map_err(|_| EvalError::global(EvalErrorKind::ArityMismatch { expected: 1, found: args.len() }))?;
-
-    let Value::String(s) = arg else {
-        return Err(EvalError::global(EvalErrorKind::InvalidArguments));
-    };
-
-    let annotation = evaluator.fetch_annotation(s);
-    return Ok(Value::String(annotation))
+    evaluator.intrinsics.insert("chars".into(), string::i_chars);
 }

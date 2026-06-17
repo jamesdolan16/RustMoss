@@ -1,4 +1,6 @@
-exports := {"some" "none" "map" "bind" "or" "or_lambda"}
+[loadm "match" "m"]
+
+exports := {"some" "none" "map_unsafe" "bind" "or" "or_lambda"}
 
 /**
  * a -> Option<a>
@@ -19,12 +21,11 @@ none := [-> {:option
     }
 }]
 
-/**
- * Option<a> -> (a -> b) -> Option<b>
- */
-map := [{:option {{:variant var} ..rest}} f ->
-    if var = :none then [none]
-    else [[{{:value value}} -> [some [f value]]] rest]
+map := [value f ->
+    [match value {
+        [{:option {{:variant :some} {:value v}}} -> [some [f v]]]
+        [{:option {{:variant :none}}} -> [none]]
+    }]
 ]
 
 /**

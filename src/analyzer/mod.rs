@@ -1,5 +1,3 @@
-use std::io::{Cursor, Seek};
-
 use crate::lexer::{Lexer, SourceFile, token::{Span, TokenKind}};
 
 #[derive(Debug)]
@@ -60,14 +58,14 @@ pub fn analyze_source(source: &SourceFile) -> AnalysisResult {
     }
 }
 
-pub fn hover_at(source: &SourceFile, line: usize, col: usize) -> Option<String> {
+pub fn hover_at(source: &SourceFile, line: usize, col: usize) -> Option<(String, String)> {
     let result = analyze_source(source);
 
     let pos = result.line_offsets.get(line)? + col;
 
     for SymbolInfo { name, name_span, annotation } in result.symbols {
         if pos >= name_span.start && pos < name_span.end {
-            return annotation;
+            return annotation.map(|a| (name, a));
         }
     }
 

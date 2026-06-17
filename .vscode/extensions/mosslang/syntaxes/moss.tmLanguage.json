@@ -85,6 +85,14 @@
         {
           "name": "keyword.operator.inspect.moss",
           "match": "\\?"
+        },
+        {
+          "name": "keyword.operator.any.moss",
+          "match": "\\*"
+        },
+        {
+          "name": "keyword.operator.not.moss",
+          "match": "\\!"
         }
       ]
     },
@@ -94,6 +102,10 @@
         {
           "name": "constant.language.symbol.moss",
           "match": ":[a-zA-Z_][a-zA-Z0-9_-]*"
+        },
+        {
+          "name": "constant.language.label.moss",
+          "match": "[a-zA-Z_][a-zA-Z0-9_-]*:"
         }
       ]
     },

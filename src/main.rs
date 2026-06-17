@@ -9,6 +9,7 @@ mod evaluator;
 mod intrinsics;
 mod moss;
 mod analyzer;
+mod effects;
 
 use lexer::{SourceFile};
 use std::error::Error;
@@ -49,8 +50,8 @@ fn main() -> Result<(), Box<dyn Error>> {
         };
 
         if let (Some(line), Some(col)) = (args.line, args.col) {
-           let annotation = analyzer::hover_at(&source, line - 1, col - 1).unwrap_or("".into());
-           print!("{}", annotation);
+           let annotation = analyzer::hover_at(&source, line - 1, col - 1).unwrap_or(("".into(), "".into()));
+           print!("{} {}", annotation.0, annotation.1);
         } else {
             let result = analyzer::analyze_source(&source);
             dbg!(result);

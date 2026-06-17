@@ -1,0 +1,35 @@
+[loadm "logic" "lg"]
+[loadm "list" "l"]
+
+exports := {
+    "get_error_variant"
+    "try_catch"
+}
+
+/**
+ * Inspect **outcome** to determine whether it is an error, if it isnt return :null otherwise return the variant
+ * 
+ * ```moss
+ * outcome: *
+ * ```
+ */
+get_error_variant := [outcome ->
+    if [lg_and [-> ?outcome = :type_construction] [-> [l_first outcome] = :error]] then
+        [[{:error {{:variant variant}}} -> variant] outcome]
+    else :null
+]
+
+/**
+ * Execute **do**, if the outcome is not an error, return the outcome. If the outcome is an error and the variant matches
+ * **expect** then execute **catch**, otherwise return the variant.
+ * 
+ * ```moss
+ * do: lamda expect: symbol catch: lambda
+ * ```
+ */
+try_catch := [do expect catch ->
+    outcome := [try do]
+    err_var := [get_error_variant outcome]
+    if err_var = :null then outcome
+    else if err_var = expect then [catch] else err_var
+]

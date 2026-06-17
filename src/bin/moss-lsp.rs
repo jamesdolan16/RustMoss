@@ -66,7 +66,7 @@ impl LanguageServer for Backend {
             contents: text.clone(),
         };
 
-        let Some(annotation) =
+        let Some((name, annotation)) =
             analyzer::hover_at(&source, pos.line as usize, pos.character as usize)
         else {
             return Ok(None);
@@ -79,7 +79,7 @@ impl LanguageServer for Backend {
         Ok(Some(Hover {
             contents: HoverContents::Markup(MarkupContent {
                 kind: MarkupKind::Markdown,
-                value: format!("```moss\n{}\n```", annotation),
+                value: format!("**{}**\n\n{}\n", name, annotation),
             }),
             range: None,
         }))

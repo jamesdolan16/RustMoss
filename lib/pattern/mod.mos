@@ -1,0 +1,34 @@
+[loadm "error" "e"]
+
+exports := {
+    "match"
+}
+
+/**
+ * ```moss
+ * value: value cases: construction -> value
+ * ```
+ * Attempts to match **value** against the provided patterns. 
+ * 
+ * The First matching pattern wins, and if no pattern matches `:ExhaustedPatterns` is raised
+ * 
+ * Cases should be provided as a construction containing only lambda entries that:
+ * - have a pattern parameter
+ * - return either a value
+ * - or return a thunk to execute after the pattern matches
+ * 
+ * ```moss
+ * [value: * cases: {[a -> b|[-> b]]} -> b|:null]
+ * ```
+ */
+match := [value cases ->
+    loop := [cases ->
+        if cases = {} then [raise :ExhaustedPatterns]
+        else [[->
+            {case ..rest} := cases
+            outcome := [e_try_catch [-> [case value]] :PatternMismatch [-> [loop rest]]]
+            if ?outcome = :type_lambda then [outcome] else outcome
+        ]]
+    ]
+    [loop cases]
+]
